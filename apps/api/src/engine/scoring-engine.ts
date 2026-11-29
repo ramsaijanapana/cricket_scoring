@@ -3,7 +3,7 @@ import { delivery, over, innings, commentary, partnership, auditLog } from '../d
 import { battingScorecard, bowlingScorecard, fieldingScorecard } from '../db/schema/scorecard';
 import { matchFormatConfig, match } from '../db/schema/index';
 import { eq, and, sql, desc } from 'drizzle-orm';
-import type { DeliveryInput, Commentary as CommentaryType } from '@cricket/shared';
+import { dismissalAllowed, type DeliveryInput, type Commentary as CommentaryType } from '@cricket/shared';
 import { CommentaryEngine } from './commentary-engine';
 import { dlsEngine } from './dls-engine';
 
@@ -221,9 +221,14 @@ export class ScoringEngine {
         || (previousDelivery?.isFreeHit === true
             && (previousDelivery?.extraType === 'wide' || previousDelivery?.extraType === 'noball'));
 
-      // During free-hit, only run-out dismissals are valid (context.md section 5.10)
-      if (isFreeHit && input.isWicket && input.wicketType !== 'run_out') {
-        throw new Error('VALIDATION_ERROR: During a free-hit, only run-out dismissals are valid');
+      // A no-ball or wide cannot produce a dismissal the laws do not allow.
+      // A free hit is stricter: only a run-out stands.
+      if (input.isWicket && !dismissalAllowed(input.extraType, input.wicketType, { isWicket: true, isFreeHit })) {
+        if (isFreeHit) {
+          throw new Error('VALIDATION_ERROR: During a free-hit, only run-out dismissals are valid');
+        }
+        const from = input.extraType === 'wide' ? 'a wide' : 'a no-ball';
+        throw new Error(`VALIDATION_ERROR: A batter cannot be out ${input.wicketType || 'that way'} off ${from}`);
       }
 
       // Bowler overs limit validation (context.md section 5.8)

@@ -4,6 +4,7 @@ import {
   checkInningsCompletion,
   scoringEngine,
 } from './scoring-engine';
+import { dismissalAllowed } from '@cricket/shared';
 
 /**
  * Cricket Scoring Engine Tests
@@ -614,6 +615,40 @@ describe('ScoringEngine — Free Hit Carryover', () => {
 
   it('normal delivery (no free hit, no no-ball): no free hit', () => {
     expect(isFreeHitAfter(null, false)).toBe(false);
+  });
+});
+
+describe('dismissalAllowed', () => {
+  it('rejects bowled, caught, lbw, stumped, and hit wicket off a no-ball', () => {
+    for (const wicketType of ['bowled', 'caught', 'lbw', 'stumped', 'hit_wicket']) {
+      expect(dismissalAllowed('noball', wicketType, { isWicket: true })).toBe(false);
+    }
+  });
+
+  it('allows a run-out off a no-ball', () => {
+    expect(dismissalAllowed('noball', 'run_out', { isWicket: true })).toBe(true);
+  });
+
+  it('rejects bowled, caught, and lbw off a wide', () => {
+    for (const wicketType of ['bowled', 'caught', 'lbw']) {
+      expect(dismissalAllowed('wide', wicketType, { isWicket: true })).toBe(false);
+    }
+  });
+
+  it('allows a stumping or run-out off a wide', () => {
+    expect(dismissalAllowed('wide', 'stumped', { isWicket: true })).toBe(true);
+    expect(dismissalAllowed('wide', 'run_out', { isWicket: true })).toBe(true);
+  });
+
+  it('allows only a run-out on a free hit, including off a wide', () => {
+    expect(dismissalAllowed('wide', 'stumped', { isWicket: true, isFreeHit: true })).toBe(false);
+    expect(dismissalAllowed(null, 'bowled', { isWicket: true, isFreeHit: true })).toBe(false);
+    expect(dismissalAllowed(null, 'run_out', { isWicket: true, isFreeHit: true })).toBe(true);
+  });
+
+  it('does not restrict a legal delivery', () => {
+    expect(dismissalAllowed(null, 'bowled', { isWicket: true })).toBe(true);
+    expect(dismissalAllowed('bye', 'run_out', { isWicket: true })).toBe(true);
   });
 });
 

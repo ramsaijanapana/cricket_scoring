@@ -394,6 +394,59 @@ describe('syncPendingDeliveries', () => {
     expect(onConflict).toHaveBeenCalledWith(result.conflict);
   });
 
+  it('drops a rejected ball and syncs the delivery queued behind it', async () => {
+    const rows = [
+      {
+        id: 1,
+        matchId: 'm1',
+        payload: JSON.stringify(deliveryPayload({
+          client_id: 'c1',
+          expected_stack_pos: 4,
+          extra_type: 'noball',
+          runs_extras: 1,
+          runs_batsman: 0,
+          is_wicket: true,
+          wicket_type: 'bowled',
+        })),
+        createdAt: '2026-01-01',
+        synced: 0,
+      },
+      {
+        id: 2,
+        matchId: 'm1',
+        payload: JSON.stringify(deliveryPayload({
+          client_id: 'c2',
+          expected_stack_pos: 5,
+          runs_batsman: 1,
+        })),
+        createdAt: '2026-01-01',
+        synced: 0,
+      },
+    ];
+    mockDb.getAllAsync.mockImplementation((sql: string) => {
+      if (sql.includes('pending_undos')) return Promise.resolve([]);
+      if (sql.includes('pending_deliveries')) return Promise.resolve(rows);
+      return Promise.resolve([]);
+    });
+    mockRecordDelivery
+      .mockRejectedValueOnce(new ApiError('A batter cannot be out bowled off a no-ball', 400, 'VALIDATION_ERROR'))
+      .mockResolvedValueOnce({ delivery: { undoStackPos: 5 } });
+
+    const { syncPendingDeliveries } = await import('./offline-sync');
+    const result = await syncPendingDeliveries({ matchId: 'm1' });
+
+    expect(result.syncedCount).toBe(1);
+    expect(mockRecordDelivery).toHaveBeenNthCalledWith(
+      2,
+      'm1',
+      expect.objectContaining({ client_id: 'c2', expected_stack_pos: 4 }),
+    );
+    expect(mockDb.runAsync).toHaveBeenCalledWith(
+      'DELETE FROM pending_deliveries WHERE id = ?',
+      [1],
+    );
+  });
+
   it('stops syncing after a non-conflict error', async () => {
     const rows = [
       {

@@ -370,6 +370,34 @@ async function syncPendingUndos(matchId?: string): Promise<number> {
 }
 
 /**
+ * A rejected ball never advanced the server undo stack. Later queued balls
+ * still carry the stack position they were given locally, so shift those
+ * down by one before the next sync attempt.
+ */
+async function rewindLaterStackPositions(
+  database: Awaited<ReturnType<typeof getDb>>,
+  matchId: string,
+  afterId: number,
+): Promise<void> {
+  const later = await database.getAllAsync<PendingDelivery>(
+    "SELECT * FROM pending_deliveries WHERE synced = 0 AND matchId = ? AND id > ? ORDER BY id ASC",
+    [matchId, afterId],
+  );
+
+  for (const laterRow of later) {
+    const payload = JSON.parse(laterRow.payload) as RecordDeliveryInput;
+    if (typeof payload.expected_stack_pos !== "number" || payload.expected_stack_pos <= 0) {
+      continue;
+    }
+    payload.expected_stack_pos -= 1;
+    await database.runAsync(
+      "UPDATE pending_deliveries SET payload = ? WHERE id = ?",
+      [JSON.stringify(payload), laterRow.id],
+    );
+  }
+}
+
+/**
  * Replay unsynced deliveries to the API in order. Payloads must include
  * client_id and expected_stack_pos for idempotency and conflict detection.
  */
@@ -390,10 +418,14 @@ export async function syncPendingDeliveries(
       );
 
   let syncedCount = 0;
+  let droppedBefore = 0;
 
   for (const row of pending) {
     try {
       const payload = JSON.parse(row.payload) as RecordDeliveryInput;
+      if (typeof payload.expected_stack_pos === "number" && droppedBefore > 0) {
+        payload.expected_stack_pos = Math.max(0, payload.expected_stack_pos - droppedBefore);
+      }
       const result = await api.recordDelivery(row.matchId, payload);
 
       await database.runAsync(
@@ -420,6 +452,14 @@ export async function syncPendingDeliveries(
 
         options.onConflict?.(conflict);
         return { syncedCount, conflict };
+      }
+
+      if (error instanceof ApiError && (error.status === 400 || error.status === 422)) {
+        // The server refused this ball. Leaving it queued blocks every later delivery.
+        await database.runAsync("DELETE FROM pending_deliveries WHERE id = ?", [row.id]);
+        await rewindLaterStackPositions(database, row.matchId, row.id);
+        droppedBefore += 1;
+        continue;
       }
 
       console.warn("[offline-sync] Failed to sync delivery:", row.id, error);

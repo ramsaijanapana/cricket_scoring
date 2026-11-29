@@ -1,4 +1,5 @@
 export * from './types';
+export { dismissalAllowed, type DeliveryExtra } from './dismissal';
 export {
   registerSchema,
   loginSchema,
