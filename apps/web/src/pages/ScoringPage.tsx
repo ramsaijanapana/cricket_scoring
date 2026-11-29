@@ -18,6 +18,7 @@ import { MatchBreakScreen } from '../components/MatchBreakScreen';
 import { SpectatorBadge } from '../components/SpectatorBadge';
 import { LivePredictionChart } from '../components/charts/LivePredictionChart';
 import { useDocumentTitle, matchDocumentTitle } from '../hooks/useDocumentTitle';
+import { dismissalAllowed } from '@cricket/shared';
 
 type ExtrasMode = 'normal' | 'wide' | 'noball' | 'bye' | 'legbye' | 'penalty';
 
@@ -533,26 +534,45 @@ export function ScoringPage() {
     const resolvedDismissedId = dismissedId
       || currentStrikerId || battingXi[0] || 'unknown';
 
+    const extraType = extrasMode === 'normal' ? null : extrasMode;
+    if (!dismissalAllowed(extraType, wicketType, { isWicket: true, isFreeHit })) {
+      setToastMessage(
+        isFreeHit
+          ? 'Only a run-out is out on a free hit'
+          : extraType === 'wide'
+            ? 'That dismissal is not out off a wide'
+            : 'That dismissal is not out off a no-ball',
+      );
+      setToastVisible(true);
+      return;
+    }
+
     const input: any = {
       client_id: crypto.randomUUID(),
       innings_num: currentInnings.inningsNumber,
       striker_id: currentStrikerId || battingXi[0] || 'unknown',
       non_striker_id: currentNonStrikerId || battingXi[1] || 'unknown',
       bowler_id: currentBowlerId || bowlingXi[0] || 'unknown',
-      runs_batsman: wicketType === 'run_out' ? runsOnWicket : 0,
+      runs_batsman: wicketType === 'run_out' && extraType !== 'wide' ? runsOnWicket : 0,
       runs_extras: 0,
-      extra_type: null,
+      extra_type: extraType,
       is_wicket: true,
       wicket_type: wicketType,
       dismissed_player_id: resolvedDismissedId,
       inningsId: currentInnings.id,
     };
 
-    if (wicketType === 'run_out' && runsOnWicket > 0) {
-      input.total_runs = runsOnWicket;
-    } else {
-      input.total_runs = 0;
+    if (extraType === 'wide') {
+      input.runs_extras = 1 + (wicketType === 'run_out' ? runsOnWicket : 0);
+      input.runs_batsman = 0;
+    } else if (extraType === 'noball') {
+      input.runs_extras = 1;
+    } else if (extraType === 'bye' || extraType === 'legbye' || extraType === 'penalty') {
+      input.runs_batsman = 0;
+      input.runs_extras = wicketType === 'run_out' ? runsOnWicket : 0;
     }
+
+    input.total_runs = input.runs_batsman + input.runs_extras;
 
     addRecentBall({ label: 'W', type: 'wicket' });
     deliveryMutation.mutate(input);
@@ -567,7 +587,7 @@ export function ScoringPage() {
 
     setToastMessage('Wicket!');
     setToastVisible(true);
-  }, [currentInnings, deliveryMutation, addRecentBall, battingXi, bowlingXi, currentStrikerId, currentNonStrikerId, currentBowlerId]);
+  }, [currentInnings, extrasMode, isFreeHit, deliveryMutation, addRecentBall, battingXi, bowlingXi, currentStrikerId, currentNonStrikerId, currentBowlerId]);
 
   // Wicket modal: close on Escape + focus trap
   useEffect(() => {
@@ -1394,7 +1414,11 @@ export function ScoringPage() {
                     exit={reduceMotion ? undefined : { opacity: 0 }}
                     transition={{ duration: 0.15 }}
                   >
-                    {DISMISSAL_TYPES.filter(type => !isFreeHit || type === 'run_out').map((type, i) => (
+                    {DISMISSAL_TYPES.filter((type) => dismissalAllowed(
+                      extrasMode === 'normal' ? null : extrasMode,
+                      type,
+                      { isWicket: true, isFreeHit },
+                    )).map((type, i) => (
                       <motion.button
                         key={type}
                         custom={i}

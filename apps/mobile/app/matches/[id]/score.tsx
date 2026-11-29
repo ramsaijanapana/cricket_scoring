@@ -11,6 +11,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Network from "expo-network";
+import { dismissalAllowed } from "@cricket/shared";
 import { api, ApiError, type RecordDeliveryInput } from "../../../lib/api";
 import { colors } from "../../../lib/theme";
 import { hapticBoundary, hapticWicket, hapticUndo, hapticTap } from "../../../lib/haptics";
@@ -285,6 +286,19 @@ export default function LiveScoringScreen() {
       return;
     }
 
+    if (
+      isWicket &&
+      !dismissalAllowed(selectedExtra, "bowled", { isWicket: true })
+    ) {
+      Alert.alert(
+        "Not out",
+        selectedExtra === "wide"
+          ? "A batter cannot be bowled off a wide."
+          : "A batter cannot be bowled off a no-ball.",
+      );
+      return;
+    }
+
     payload.expected_stack_pos = undoStackPosRef.current;
 
     // Haptic feedback based on scoring action
@@ -316,6 +330,12 @@ export default function LiveScoringScreen() {
           if (err instanceof ApiError && err.status === 409) {
             setMatch(previousMatch);
             await handleSyncConflict(err.message);
+            return;
+          }
+
+          if (err instanceof ApiError && (err.status === 400 || err.status === 422)) {
+            setMatch(previousMatch);
+            Alert.alert("Not out", err.message || "This ball was rejected");
             return;
           }
 
