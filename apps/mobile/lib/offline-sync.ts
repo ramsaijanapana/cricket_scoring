@@ -148,6 +148,14 @@ function incrementOvers(currentOvers: string | number, extraType: RecordDelivery
   return overs.toFixed(1);
 }
 
+/** Byes and leg-byes stay in the team total and are not debited to the bowler. */
+function bowlerChargedRuns(payload: RecordDeliveryInput): number {
+  const runsBatsman = payload.runs_batsman ?? 0;
+  const runsExtras = payload.runs_extras ?? 0;
+  if (payload.extra_type === "bye" || payload.extra_type === "legbye") return runsBatsman;
+  return runsBatsman + runsExtras;
+}
+
 function buildThisOverBall(payload: RecordDeliveryInput): ThisOverBall {
   return {
     runs: (payload.runs_batsman ?? 0) + (payload.runs_extras ?? 0),
@@ -188,10 +196,7 @@ export function applyOptimisticDelivery(match: any, payload: RecordDeliveryInput
   const bowlingScorecard = (inn.bowlingScorecard ?? []).map((entry: any) => {
     if (entry.playerId !== payload.bowler_id) return entry;
 
-    const runsConceded =
-      (entry.runsConceded ?? 0) +
-      (payload.runs_batsman ?? 0) +
-      (payload.runs_extras ?? 0);
+    const runsConceded = (entry.runsConceded ?? 0) + bowlerChargedRuns(payload);
 
     return {
       ...entry,
@@ -251,10 +256,7 @@ export function reverseOptimisticDelivery(match: any, payload: RecordDeliveryInp
   const bowlingScorecard = (inn.bowlingScorecard ?? []).map((entry: any) => {
     if (entry.playerId !== payload.bowler_id) return entry;
 
-    const runsConceded =
-      (entry.runsConceded ?? 0) -
-      (payload.runs_batsman ?? 0) -
-      (payload.runs_extras ?? 0);
+    const runsConceded = (entry.runsConceded ?? 0) - bowlerChargedRuns(payload);
 
     return {
       ...entry,

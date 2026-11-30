@@ -104,6 +104,25 @@ export function checkInningsCompletion(
 }
 
 /**
+ * Runs debited against the bowler.
+ * Byes and leg-byes are fielding extras: they count in the team total
+ * but do not count as runs conceded, and they do not spoil a maiden.
+ */
+export function bowlerChargedRuns(
+  runsBatsman: number,
+  runsExtras: number,
+  extraType?: string | null,
+): number {
+  if (extraType === 'bye' || extraType === 'legbye') return runsBatsman;
+  return runsBatsman + runsExtras;
+}
+
+function bowlerChargedExtras(runsExtras: number, extraType?: string | null): number {
+  if (extraType === 'bye' || extraType === 'legbye') return 0;
+  return runsExtras;
+}
+
+/**
  * Scoring Engine — core ball-by-ball logic.
  *
  * Per context.md section 13:
@@ -351,11 +370,13 @@ export class ScoringEngine {
         commentaryId: commentaryRecord.id,
       }).where(eq(delivery.id, newDelivery.id));
 
-      // Update over stats
+      // Update over stats. runsConceded is the bowler's debit for this over
+      // (used for the maiden check), not the team total off the over.
+      const chargedToBowler = bowlerChargedRuns(input.runsBatsman, input.runsExtras, input.extraType);
       await tx.update(over).set({
         legalBalls: newLegalBalls,
         totalBalls: activeOver.totalBalls + 1,
-        runsConceded: sql`${over.runsConceded} + ${totalRuns}`,
+        runsConceded: sql`${over.runsConceded} + ${chargedToBowler}`,
         wicketsTaken: input.isWicket ? sql`${over.wicketsTaken} + 1` : over.wicketsTaken,
       }).where(eq(over.id, activeOver.id));
 
@@ -538,6 +559,12 @@ export class ScoringEngine {
       // Derived values from the undone delivery
       const isLegal = lastDelivery.extraType !== 'wide' && lastDelivery.extraType !== 'noball';
       const totalRuns = lastDelivery.totalRuns;
+      const chargedToBowler = bowlerChargedRuns(
+        lastDelivery.runsBatsman,
+        lastDelivery.runsExtras,
+        lastDelivery.extraType,
+      );
+      const chargedExtras = bowlerChargedExtras(lastDelivery.runsExtras, lastDelivery.extraType);
       const ballsFacedDecrement = lastDelivery.extraType === 'wide' ? 0 : 1;
       const isBowlerWicket = lastDelivery.isWicket && this.isBowlerWicket(lastDelivery.wicketType);
 
@@ -641,7 +668,7 @@ export class ScoringEngine {
           }
         }
 
-        const newRunsConceded = bowlCard.runsConceded - totalRuns;
+        const newRunsConceded = bowlCard.runsConceded - chargedToBowler;
 
         // Recalculate economy rate
         const oversParts = String(newOversBowled).split('.');
@@ -660,7 +687,7 @@ export class ScoringEngine {
           sixesConceded: lastDelivery.runsBatsman === 6 ? bowlCard.sixesConceded - 1 : bowlCard.sixesConceded,
           wides: lastDelivery.extraType === 'wide' ? bowlCard.wides - 1 : bowlCard.wides,
           noBalls: lastDelivery.extraType === 'noball' ? bowlCard.noBalls - 1 : bowlCard.noBalls,
-          extrasConceded: bowlCard.extrasConceded - lastDelivery.runsExtras,
+          extrasConceded: bowlCard.extrasConceded - chargedExtras,
         }).where(eq(bowlingScorecard.id, bowlCard.id));
       }
 
@@ -756,7 +783,7 @@ export class ScoringEngine {
           await tx.update(over).set({
             legalBalls: newLegalBalls,
             totalBalls: newTotalBalls,
-            runsConceded: sql`${over.runsConceded} - ${totalRuns}`,
+            runsConceded: sql`${over.runsConceded} - ${chargedToBowler}`,
             wicketsTaken: lastDelivery.isWicket ? sql`${over.wicketsTaken} - 1` : over.wicketsTaken,
             maidens: revertMaiden ? false : overRecord.maidens,
           }).where(eq(over.id, overRecord.id));
@@ -987,6 +1014,8 @@ export class ScoringEngine {
 
     if (existing) {
       const isBowlerWicket = input.isWicket && this.isBowlerWicket(input.wicketType);
+      const chargedRuns = bowlerChargedRuns(input.runsBatsman, input.runsExtras, input.extraType);
+      const chargedExtras = bowlerChargedExtras(input.runsExtras, input.extraType);
 
       // Calculate updated oversBowled (e.g., "2.3" = 2 overs and 3 balls)
       // Use string splitting to avoid floating-point precision issues
@@ -1003,8 +1032,8 @@ export class ScoringEngine {
         }
       }
 
-      // Calculate economy rate
-      const newRuns = existing.runsConceded + totalRuns;
+      // Calculate economy rate from runs actually charged to the bowler
+      const newRuns = existing.runsConceded + chargedRuns;
       const oversParts = String(newOversBowled).split('.');
       const oversWhole = parseInt(oversParts[0], 10) || 0;
       const oversBalls = parseInt(oversParts[1], 10) || 0;
@@ -1021,7 +1050,7 @@ export class ScoringEngine {
         sixesConceded: input.runsBatsman === 6 ? existing.sixesConceded + 1 : existing.sixesConceded,
         wides: input.extraType === 'wide' ? existing.wides + 1 : existing.wides,
         noBalls: input.extraType === 'noball' ? existing.noBalls + 1 : existing.noBalls,
-        extrasConceded: existing.extrasConceded + input.runsExtras,
+        extrasConceded: existing.extrasConceded + chargedExtras,
       }).where(eq(bowlingScorecard.id, existing.id));
     } else {
       // Create new bowling scorecard entry if none exists
@@ -1030,7 +1059,9 @@ export class ScoringEngine {
       });
       const legalBall = isLegal ? 1 : 0;
       const oversStr = legalBall > 0 ? '0.1' : '0.0';
-      const econ = legalBall > 0 ? (totalRuns * 6).toFixed(2) : '0.00';
+      const chargedRuns = bowlerChargedRuns(input.runsBatsman, input.runsExtras, input.extraType);
+      const chargedExtras = bowlerChargedExtras(input.runsExtras, input.extraType);
+      const econ = legalBall > 0 ? (chargedRuns * 6).toFixed(2) : '0.00';
 
       await tx.insert(bowlingScorecard).values({
         inningsId,
@@ -1038,7 +1069,7 @@ export class ScoringEngine {
         teamId: inningsData!.bowlingTeamId,
         bowlingPosition: 0,
         oversBowled: oversStr,
-        runsConceded: totalRuns,
+        runsConceded: chargedRuns,
         wicketsTaken: input.isWicket && this.isBowlerWicket(input.wicketType) ? 1 : 0,
         economyRate: econ,
         dots: totalRuns === 0 && isLegal ? 1 : 0,
@@ -1046,7 +1077,7 @@ export class ScoringEngine {
         sixesConceded: input.runsBatsman === 6 ? 1 : 0,
         wides: input.extraType === 'wide' ? 1 : 0,
         noBalls: input.extraType === 'noball' ? 1 : 0,
-        extrasConceded: input.runsExtras,
+        extrasConceded: chargedExtras,
       });
     }
   }

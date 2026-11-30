@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   resolveStrikerRotation,
   checkInningsCompletion,
+  bowlerChargedRuns,
   scoringEngine,
 } from './scoring-engine';
 
@@ -539,6 +540,18 @@ describe('ScoringEngine — Extras Calculation', () => {
     const runsExtras = 1; // 1 leg-bye
     expect(runsBatsman).toBe(0);
     expect(runsExtras).toBe(1);
+  });
+
+  it('does not debit byes or leg-byes to the bowler', () => {
+    // 4 byes: team scores 4, bowler is charged nothing, so the over can stay a maiden.
+    expect(bowlerChargedRuns(0, 4, 'bye')).toBe(0);
+    expect(bowlerChargedRuns(0, 1, 'legbye')).toBe(0);
+  });
+
+  it('still debits wides, no-balls, and runs off the bat', () => {
+    expect(bowlerChargedRuns(0, 1, 'wide')).toBe(1);
+    expect(bowlerChargedRuns(4, 1, 'noball')).toBe(5);
+    expect(bowlerChargedRuns(4, 0, null)).toBe(4);
   });
 });
 

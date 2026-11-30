@@ -251,6 +251,22 @@ describe('applyOptimisticDelivery', () => {
     expect(updated.thisOver).toHaveLength(2);
   });
 
+  it('keeps byes and leg-byes off the bowler while adding them to the total', async () => {
+    const { applyOptimisticDelivery, reverseOptimisticDelivery } = await import('./offline-sync');
+    const match = baseMatch();
+    const payload = deliveryPayload({ runs_batsman: 0, runs_extras: 4, extra_type: 'bye' });
+
+    const updated = applyOptimisticDelivery(match, payload);
+
+    expect(updated.innings[0].totalRuns).toBe(14);
+    expect(updated.innings[0].battingScorecard[0].runsScored).toBe(8);
+    expect(updated.innings[0].bowlingScorecard[0].runsConceded).toBe(10);
+
+    const reverted = reverseOptimisticDelivery(updated, payload);
+    expect(reverted.innings[0].totalRuns).toBe(10);
+    expect(reverted.innings[0].bowlingScorecard[0].runsConceded).toBe(10);
+  });
+
   it('increments wickets and marks striker out', async () => {
     const { applyOptimisticDelivery } = await import('./offline-sync');
     const match = baseMatch();
