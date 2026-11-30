@@ -33,7 +33,7 @@
 
 - Changed files: 4
 - Staged files: 0
-- pps/api/src/engine/scoring-engine.test.ts
+- apps/api/src/engine/scoring-engine.test.ts
 - apps/api/src/engine/scoring-engine.ts
 - apps/mobile/lib/offline-sync.test.ts
 - apps/mobile/lib/offline-sync.ts

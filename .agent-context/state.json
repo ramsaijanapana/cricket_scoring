@@ -21,7 +21,7 @@
   ],
   "workingTree": {
     "changedFiles": [
-      "pps/api/src/engine/scoring-engine.test.ts",
+      "apps/api/src/engine/scoring-engine.test.ts",
       "apps/api/src/engine/scoring-engine.ts",
       "apps/mobile/lib/offline-sync.test.ts",
       "apps/mobile/lib/offline-sync.ts"
@@ -45,7 +45,7 @@
         "api scoring-engine.test.ts 99 passed; mobile offline-sync.test.ts 22 passed"
       ],
       "changedFiles": [
-        "pps/api/src/engine/scoring-engine.test.ts",
+        "apps/api/src/engine/scoring-engine.test.ts",
         "apps/api/src/engine/scoring-engine.ts",
         "apps/mobile/lib/offline-sync.test.ts",
         "apps/mobile/lib/offline-sync.ts"
