@@ -103,6 +103,55 @@ export function checkInningsCompletion(
   return false;
 }
 
+export interface MatchInningsSnapshot {
+  inningsNumber: number;
+  status: string;
+  isSuperOver: boolean;
+  totalRuns: number;
+  targetScore: number | null;
+}
+
+/**
+ * A limited-overs tie (including a DLS tie, where the chase ends on
+ * revisedTarget - 1) is not a result when the format uses a super over.
+ * Counting every completed innings marks that tie, and the first half of
+ * the super over, as a finished match.
+ */
+export function isMatchComplete(input: {
+  inningsPerSide: number;
+  hasSuperOver: boolean;
+  innings: MatchInningsSnapshot[];
+}): boolean {
+  const regularCompleted = input.innings
+    .filter(i => !i.isSuperOver && i.status === 'completed')
+    .sort((a, b) => a.inningsNumber - b.inningsNumber);
+
+  if (input.inningsPerSide === 2) {
+    return regularCompleted.length >= 4;
+  }
+  if (input.inningsPerSide !== 1 || regularCompleted.length < 2) return false;
+
+  const defence = regularCompleted[0];
+  const chase = regularCompleted[1];
+  const regularTied = chase.targetScore != null
+    ? chase.totalRuns === chase.targetScore - 1
+    : chase.totalRuns === defence.totalRuns;
+  const superOverRequired = input.hasSuperOver || input.innings.some(i => i.isSuperOver);
+  if (!regularTied || !superOverRequired) return true;
+
+  const supers = input.innings
+    .filter(i => i.isSuperOver && i.status === 'completed')
+    .sort((a, b) => a.inningsNumber - b.inningsNumber);
+  if (supers.length < 2 || supers.length % 2 === 1) return false;
+
+  const superDefence = supers[supers.length - 2];
+  const superChase = supers[supers.length - 1];
+  const superTied = superChase.targetScore != null
+    ? superChase.totalRuns === superChase.targetScore - 1
+    : superChase.totalRuns === superDefence.totalRuns;
+  return !superTied;
+}
+
 /**
  * Scoring Engine — core ball-by-ball logic.
  *
@@ -827,11 +876,24 @@ export class ScoringEngine {
     const allInnings = await tx.query.innings.findMany({
       where: eq(innings.matchId, matchId),
     });
-    const completed = allInnings.filter(i => i.status === 'completed').length;
+    const matchData = await tx.query.match.findFirst({ where: eq(match.id, matchId) });
+    const formatConfig = matchData
+      ? await tx.query.matchFormatConfig.findFirst({
+          where: eq(matchFormatConfig.id, matchData.formatConfigId),
+        })
+      : null;
 
-    if (inningsPerSide === 1 && completed >= 2) return true;
-    if (inningsPerSide === 2 && completed >= 4) return true;
-    return false;
+    return isMatchComplete({
+      inningsPerSide,
+      hasSuperOver: formatConfig?.hasSuperOver ?? false,
+      innings: allInnings.map(row => ({
+        inningsNumber: row.inningsNumber,
+        status: row.status,
+        isSuperOver: row.isSuperOver,
+        totalRuns: row.totalRuns,
+        targetScore: row.targetScore,
+      })),
+    });
   }
 
   private async getContext(matchId: string, inningsNumOrId: number | string, tx: TxOrDb = db): Promise<ScoringContext> {

@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
   resolveStrikerRotation,
   checkInningsCompletion,
+  isMatchComplete,
   scoringEngine,
+  type MatchInningsSnapshot,
 } from './scoring-engine';
 
 /**
@@ -632,6 +634,111 @@ describe('ScoringEngine — Super Over Innings Completion', () => {
 
   it('super over chase: innings complete when target reached', () => {
     expect(checkInningsCompletion(0, null, 1, 12, 12, 2)).toBe(true);
+  });
+});
+
+describe('ScoringEngine — match completion with super overs', () => {
+  function innings(
+    inningsNumber: number,
+    totalRuns: number,
+    extras: Partial<MatchInningsSnapshot> = {},
+  ): MatchInningsSnapshot {
+    return {
+      inningsNumber,
+      status: 'completed',
+      isSuperOver: false,
+      totalRuns,
+      targetScore: inningsNumber === 1 ? null : totalRuns + 1,
+      ...extras,
+    };
+  }
+
+  it('a decided chase is a result even when the format has a super over', () => {
+    expect(isMatchComplete({
+      inningsPerSide: 1,
+      hasSuperOver: true,
+      innings: [innings(1, 160, { targetScore: null }), innings(2, 161, { targetScore: 161 })],
+    })).toBe(true);
+    expect(isMatchComplete({
+      inningsPerSide: 1,
+      hasSuperOver: true,
+      innings: [innings(1, 160, { targetScore: null }), innings(2, 155, { targetScore: 161 })],
+    })).toBe(true);
+  });
+
+  it('a tie in a super-over format stays live so the super over can be scored', () => {
+    expect(isMatchComplete({
+      inningsPerSide: 1,
+      hasSuperOver: true,
+      innings: [innings(1, 160, { targetScore: null }), innings(2, 160, { targetScore: 161 })],
+    })).toBe(false);
+  });
+
+  it('a tie without a super over is a finished match', () => {
+    expect(isMatchComplete({
+      inningsPerSide: 1,
+      hasSuperOver: false,
+      innings: [innings(1, 160, { targetScore: null }), innings(2, 160, { targetScore: 161 })],
+    })).toBe(true);
+  });
+
+  it('the first super over innings does not finish the match', () => {
+    expect(isMatchComplete({
+      inningsPerSide: 1,
+      hasSuperOver: true,
+      innings: [
+        innings(1, 160, { targetScore: null }),
+        innings(2, 160, { targetScore: 161 }),
+        innings(3, 12, { isSuperOver: true, targetScore: null }),
+      ],
+    })).toBe(false);
+  });
+
+  it('a super over chase that reaches the target finishes the match', () => {
+    expect(isMatchComplete({
+      inningsPerSide: 1,
+      hasSuperOver: true,
+      innings: [
+        innings(1, 160, { targetScore: null }),
+        innings(2, 160, { targetScore: 161 }),
+        innings(3, 12, { isSuperOver: true, targetScore: null }),
+        innings(4, 13, { isSuperOver: true, targetScore: 13 }),
+      ],
+    })).toBe(true);
+  });
+
+  it('a tied super over stays live for another super over', () => {
+    expect(isMatchComplete({
+      inningsPerSide: 1,
+      hasSuperOver: true,
+      innings: [
+        innings(1, 160, { targetScore: null }),
+        innings(2, 160, { targetScore: 161 }),
+        innings(3, 12, { isSuperOver: true, targetScore: null }),
+        innings(4, 12, { isSuperOver: true, targetScore: 13 }),
+      ],
+    })).toBe(false);
+  });
+
+  it('a DLS tie is level with the revised target, not the first-innings total', () => {
+    expect(isMatchComplete({
+      inningsPerSide: 1,
+      hasSuperOver: true,
+      innings: [innings(1, 180, { targetScore: null }), innings(2, 149, { targetScore: 150 })],
+    })).toBe(false);
+  });
+
+  it('a test match still finishes when four innings are complete', () => {
+    expect(isMatchComplete({
+      inningsPerSide: 2,
+      hasSuperOver: false,
+      innings: [innings(1, 300), innings(2, 280), innings(3, 250), innings(4, 200, { targetScore: 271 })],
+    })).toBe(true);
+    expect(isMatchComplete({
+      inningsPerSide: 2,
+      hasSuperOver: false,
+      innings: [innings(1, 300), innings(2, 280), innings(3, 250)],
+    })).toBe(false);
   });
 });
 
