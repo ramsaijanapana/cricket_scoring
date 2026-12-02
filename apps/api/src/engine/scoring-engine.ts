@@ -104,6 +104,57 @@ export function checkInningsCompletion(
 }
 
 /**
+ * Fold one delivery into a batting card.
+ *
+ * Rows for everyone after the openers are inserted with `didNotBat: true`.
+ * The scoring UI puts the next batter on strike in local state and does not
+ * call the new-batsman route, which is the only other writer that clears the
+ * flag. Scorecard, PDF, and career stats all skip `didNotBat` rows, so leaving
+ * it set drops that batter's runs from the card while the innings total keeps
+ * them. Being named as the striker means they have batted.
+ */
+export function applyDeliveryToBattingCard<T extends {
+  runsScored: number;
+  ballsFaced: number;
+  fours: number;
+  sixes: number;
+  dots: number;
+  singles: number;
+  doubles: number;
+  triples: number;
+  dismissalType: string | null;
+  dismissedById: string | null;
+  fielderId: string | null;
+}>(
+  existing: T,
+  input: Pick<DeliveryInput, 'strikerId' | 'bowlerId' | 'runsBatsman' | 'extraType' | 'isWicket' | 'wicketType' | 'dismissedId' | 'fielderIds'>,
+) {
+  const ballsFacedIncrement = input.extraType === 'wide' ? 0 : 1;
+  const newRuns = existing.runsScored + input.runsBatsman;
+  const newBalls = existing.ballsFaced + ballsFacedIncrement;
+  const strikerDismissed = input.isWicket && input.dismissedId === input.strikerId;
+
+  return {
+    runsScored: newRuns,
+    ballsFaced: newBalls,
+    fours: input.runsBatsman === 4 ? existing.fours + 1 : existing.fours,
+    sixes: input.runsBatsman === 6 ? existing.sixes + 1 : existing.sixes,
+    strikeRate: newBalls > 0 ? ((newRuns / newBalls) * 100).toFixed(2) : '0',
+    dots: input.runsBatsman === 0 && input.extraType !== 'wide' ? existing.dots + 1 : existing.dots,
+    singles: input.runsBatsman === 1 ? existing.singles + 1 : existing.singles,
+    doubles: input.runsBatsman === 2 ? existing.doubles + 1 : existing.doubles,
+    triples: input.runsBatsman === 3 ? existing.triples + 1 : existing.triples,
+    isOut: strikerDismissed,
+    dismissalType: strikerDismissed ? input.wicketType : existing.dismissalType,
+    dismissedById: strikerDismissed ? input.bowlerId : existing.dismissedById,
+    fielderId: strikerDismissed && input.fielderIds?.[0]
+      ? input.fielderIds[0]
+      : existing.fielderId,
+    didNotBat: false,
+  };
+}
+
+/**
  * Scoring Engine — core ball-by-ball logic.
  *
  * Per context.md section 13:
@@ -906,26 +957,9 @@ export class ScoringEngine {
     });
 
     if (existing) {
-      const newRuns = existing.runsScored + input.runsBatsman;
-      const newBalls = existing.ballsFaced + ballsFacedIncrement;
-      await tx.update(battingScorecard).set({
-        runsScored: newRuns,
-        ballsFaced: newBalls,
-        fours: input.runsBatsman === 4 ? existing.fours + 1 : existing.fours,
-        sixes: input.runsBatsman === 6 ? existing.sixes + 1 : existing.sixes,
-        strikeRate: newBalls > 0 ? ((newRuns / newBalls) * 100).toFixed(2) : '0',
-        dots: input.runsBatsman === 0 && input.extraType !== 'wide' ? existing.dots + 1 : existing.dots,
-        singles: input.runsBatsman === 1 ? existing.singles + 1 : existing.singles,
-        doubles: input.runsBatsman === 2 ? existing.doubles + 1 : existing.doubles,
-        triples: input.runsBatsman === 3 ? existing.triples + 1 : existing.triples,
-        isOut: input.isWicket && input.dismissedId === input.strikerId,
-        dismissalType: input.isWicket && input.dismissedId === input.strikerId
-          ? input.wicketType : existing.dismissalType,
-        dismissedById: input.isWicket && input.dismissedId === input.strikerId
-          ? input.bowlerId : existing.dismissedById,
-        fielderId: input.isWicket && input.dismissedId === input.strikerId && input.fielderIds?.[0]
-          ? input.fielderIds[0] : existing.fielderId,
-      }).where(eq(battingScorecard.id, existing.id));
+      await tx.update(battingScorecard).set(
+        applyDeliveryToBattingCard(existing, input),
+      ).where(eq(battingScorecard.id, existing.id));
     } else {
       // Insert new batting scorecard record if none exists (upsert pattern)
       const inningsData = await tx.query.innings.findFirst({
@@ -956,6 +990,19 @@ export class ScoringEngine {
       });
     }
 
+    // The other batter has also come in. Placeholder rows (batting position 3+)
+    // stay didNotBat until a delivery names them; the new-batsman route is not
+    // called by the scoring UI. Skip when this end was already updated above.
+    if (input.nonStrikerId && input.nonStrikerId !== input.strikerId) {
+      await tx.update(battingScorecard).set({
+        didNotBat: false,
+      }).where(and(
+        eq(battingScorecard.inningsId, inningsId),
+        eq(battingScorecard.playerId, input.nonStrikerId),
+        eq(battingScorecard.didNotBat, true),
+      ));
+    }
+
     // Non-striker dismissal (e.g., run-out of backing-up batsman)
     if (input.isWicket && input.dismissedId && input.dismissedId !== input.strikerId) {
       const dismissedCard = await tx.query.battingScorecard.findFirst({
@@ -970,6 +1017,7 @@ export class ScoringEngine {
           dismissalType: input.wicketType,
           dismissedById: this.isBowlerWicket(input.wicketType) ? input.bowlerId : null,
           fielderId: input.fielderIds?.[0] ?? dismissedCard.fielderId,
+          didNotBat: false,
         }).where(eq(battingScorecard.id, dismissedCard.id));
       }
     }

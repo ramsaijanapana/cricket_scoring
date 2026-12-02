@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   resolveStrikerRotation,
   checkInningsCompletion,
+  applyDeliveryToBattingCard,
   scoringEngine,
 } from './scoring-engine';
 
@@ -614,6 +615,71 @@ describe('ScoringEngine — Free Hit Carryover', () => {
 
   it('normal delivery (no free hit, no no-ball): no free hit', () => {
     expect(isFreeHitAfter(null, false)).toBe(false);
+  });
+});
+
+describe('ScoringEngine — incoming batter leaves the did-not-bat list', () => {
+  const placeholder = {
+    runsScored: 0,
+    ballsFaced: 0,
+    fours: 0,
+    sixes: 0,
+    dots: 0,
+    singles: 0,
+    doubles: 0,
+    triples: 0,
+    dismissalType: null,
+    dismissedById: null,
+    fielderId: null,
+    didNotBat: true,
+  };
+
+  it('clears didNotBat when a number 3+ placeholder faces a ball', () => {
+    const next = applyDeliveryToBattingCard(placeholder, {
+      strikerId: 'batter-3',
+      bowlerId: 'bowler-1',
+      runsBatsman: 4,
+      extraType: null,
+      isWicket: false,
+    });
+
+    expect(next.didNotBat).toBe(false);
+    expect(next.runsScored).toBe(4);
+    expect(next.ballsFaced).toBe(1);
+    expect(next.fours).toBe(1);
+    expect(next.isOut).toBe(false);
+  });
+
+  it('clears didNotBat on a wide, which does not increment balls faced', () => {
+    const next = applyDeliveryToBattingCard(placeholder, {
+      strikerId: 'batter-3',
+      bowlerId: 'bowler-1',
+      runsBatsman: 0,
+      extraType: 'wide',
+      isWicket: false,
+    });
+
+    expect(next.didNotBat).toBe(false);
+    expect(next.ballsFaced).toBe(0);
+    expect(next.dots).toBe(0);
+  });
+
+  it('keeps a golden duck on the card instead of did-not-bat', () => {
+    const next = applyDeliveryToBattingCard(placeholder, {
+      strikerId: 'batter-3',
+      bowlerId: 'bowler-1',
+      runsBatsman: 0,
+      extraType: null,
+      isWicket: true,
+      wicketType: 'bowled',
+      dismissedId: 'batter-3',
+    });
+
+    expect(next.didNotBat).toBe(false);
+    expect(next.isOut).toBe(true);
+    expect(next.dismissalType).toBe('bowled');
+    expect(next.dismissedById).toBe('bowler-1');
+    expect(next.runsScored).toBe(0);
   });
 });
 
