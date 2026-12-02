@@ -4,9 +4,9 @@
 
 ## Current State
 
-- Updated: 2026-12-02T11:09:57.742Z
+- Updated: 2026-12-02T11:10:52.179Z
 - Branch: cursor/critical-bug-identification-8001
-- Head: dadd810
+- Head: 93c61bf
 - Focus: batting scorecard didNotBat
 
 ## Latest Summary
@@ -31,12 +31,18 @@
 
 ## Working Tree Snapshot
 
-- Changed files: 2
+- Changed files: 0
 - Staged files: 0
-- apps/api/src/engine/scoring-engine.test.ts
-- apps/api/src/engine/scoring-engine.ts
+- No working tree changes detected.
 
 ## Recent Checkpoints
+
+### 2026-12-02T11:10:52.179Z — batting scorecard didNotBat
+
+- Actor: ubuntu
+- Summary: Scoring a ball for a batter below the openers now clears didNotBat, so their runs stay on the scorecard and in career stats.
+- Next: Review the batting-card fix.
+- Verified: vitest src/engine/scoring-engine.test.ts: 100 passed
 
 ### 2026-12-02T11:09:57.742Z — batting scorecard didNotBat
 

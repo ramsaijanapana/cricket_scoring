@@ -1,8 +1,8 @@
 {
   "project": "cricket_scoring",
-  "updatedAt": "2026-12-02T11:09:57.742Z",
+  "updatedAt": "2026-12-02T11:10:52.179Z",
   "branch": "cursor/critical-bug-identification-8001",
-  "head": "dadd810",
+  "head": "93c61bf",
   "currentFocus": "batting scorecard didNotBat",
   "latestSummary": [
     "Scoring a ball for a batter below the openers now clears didNotBat, so their runs stay on the scorecard and in career stats."
@@ -20,13 +20,27 @@
     "vitest src/engine/scoring-engine.test.ts: 100 passed"
   ],
   "workingTree": {
-    "changedFiles": [
-      "apps/api/src/engine/scoring-engine.test.ts",
-      "apps/api/src/engine/scoring-engine.ts"
-    ],
+    "changedFiles": [],
     "stagedFiles": []
   },
   "recentCheckpoints": [
+    {
+      "updatedAt": "2026-12-02T11:10:52.179Z",
+      "actor": "ubuntu",
+      "focus": "batting scorecard didNotBat",
+      "summary": [
+        "Scoring a ball for a batter below the openers now clears didNotBat, so their runs stay on the scorecard and in career stats."
+      ],
+      "nextSteps": [
+        "Review the batting-card fix."
+      ],
+      "risks": [],
+      "decisions": [],
+      "verification": [
+        "vitest src/engine/scoring-engine.test.ts: 100 passed"
+      ],
+      "changedFiles": []
+    },
     {
       "updatedAt": "2026-12-02T11:09:57.742Z",
       "actor": "ubuntu",
