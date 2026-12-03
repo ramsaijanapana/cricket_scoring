@@ -7,7 +7,7 @@ import { player } from '../db/schema/player';
 import { appUser } from '../db/schema/user';
 import { fantasyTeam, fantasyContest } from '../db/schema/fantasy';
 import { userAchievement, achievement } from '../db/schema/achievement';
-import { eq, and, sql, gte } from 'drizzle-orm';
+import { eq, and, sql, gte, or, gt } from 'drizzle-orm';
 import { getUserId } from '../middleware/auth';
 
 function parsePagination(query: any): { page: number; limit: number; offset: number } {
@@ -44,7 +44,17 @@ export const leaderboardRoutes: FastifyPluginAsync = async (app) => {
     const { city, country, ball_type, period } = req.query;
     const periodDate = periodToDate(period);
 
-    const conditions: any[] = [];
+    // Same innings rule as countsAsBattingInnings: skip genuine did-not-bat
+    // rows, but keep a row that has balls, runs, or a dismissal even when
+    // didNotBat was left set. Average is runs per dismissal, not per squad row.
+    const conditions: any[] = [
+      or(
+        eq(battingScorecard.didNotBat, false),
+        gt(battingScorecard.ballsFaced, 0),
+        gt(battingScorecard.runsScored, 0),
+        eq(battingScorecard.isOut, true),
+      ),
+    ];
     if (city) conditions.push(eq(match.city, city));
     if (country) conditions.push(eq(match.country, country));
     if (ball_type) conditions.push(eq(match.ballType, ball_type));
@@ -58,14 +68,14 @@ export const leaderboardRoutes: FastifyPluginAsync = async (app) => {
         totalRuns: sql<number>`sum(${battingScorecard.runsScored})::int`,
         totalBalls: sql<number>`sum(${battingScorecard.ballsFaced})::int`,
         innings: sql<number>`count(*)::int`,
-        average: sql<number>`round(avg(${battingScorecard.runsScored})::numeric, 2)`,
+        average: sql<number | null>`round((sum(${battingScorecard.runsScored})::float / NULLIF(count(*) FILTER (WHERE ${battingScorecard.isOut}), 0))::numeric, 2)`,
         strikeRate: sql<number>`round((sum(${battingScorecard.runsScored})::float / NULLIF(sum(${battingScorecard.ballsFaced}), 0) * 100)::numeric, 2)`,
       })
       .from(battingScorecard)
       .innerJoin(player, eq(battingScorecard.playerId, player.id))
       .innerJoin(innings, eq(battingScorecard.inningsId, innings.id))
       .innerJoin(match, eq(innings.matchId, match.id))
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .where(and(...conditions))
       .groupBy(battingScorecard.playerId, player.firstName, player.lastName)
       .orderBy(sql`sum(${battingScorecard.runsScored}) DESC`)
       .limit(limit)

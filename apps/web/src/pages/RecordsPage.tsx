@@ -45,7 +45,7 @@ export function RecordsPage() {
   const highestScores = [...battingRecords].sort((a, b) => b.totalRuns - a.totalRuns).slice(0, 10);
   const mostRuns = highestScores; // same sort for career runs
   const highestAverages = [...battingRecords]
-    .filter((r) => r.innings >= 3)
+    .filter((r) => r.innings >= 3 && r.average != null)
     .sort((a, b) => b.average - a.average)
     .slice(0, 10);
   const mostCenturies = [...battingRecords]
