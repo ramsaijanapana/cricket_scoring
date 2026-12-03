@@ -155,7 +155,7 @@ export default function ScorecardScreen() {
                       {bat.dismissalText}
                     </Text>
                   )}
-                  {bat.isNotOut && !bat.didNotBat && (
+                  {!bat.isOut && (bat.ballsFaced > 0 || bat.runsScored > 0 || !bat.didNotBat) && (
                     <Text className="text-xs text-cricket-green">not out</Text>
                   )}
                 </View>

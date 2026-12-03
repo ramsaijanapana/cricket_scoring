@@ -12,6 +12,7 @@ import { innings } from '../db/schema/innings';
 import { match } from '../db/schema/match';
 import { matchFormatConfig } from '../db/schema/match-format';
 import { eq, and, sql } from 'drizzle-orm';
+import { isUnbeatenInnings } from '../engine/batting-record';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -132,7 +133,9 @@ export const careerStatsRoutes: FastifyPluginAsync = async (app) => {
       const battedRows = rows.filter((r) => !r.didNotBat);
       const matchIds = new Set(rows.map((r) => r.matchId));
       const totalInnings = battedRows.length;
-      const notOuts = battedRows.filter((r) => r.isNotOut).length;
+      // isNotOut is not a dismissal signal: it stays false unless a
+      // retired-hurt batter returns. isOut is what the scoring engine writes.
+      const notOuts = battedRows.filter((r) => isUnbeatenInnings(r)).length;
       const totalRuns = battedRows.reduce((sum, r) => sum + r.runsScored, 0);
       const totalBalls = battedRows.reduce((sum, r) => sum + r.ballsFaced, 0);
       const totalFours = battedRows.reduce((sum, r) => sum + r.fours, 0);
