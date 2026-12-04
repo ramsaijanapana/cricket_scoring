@@ -76,8 +76,64 @@ const DEFAULT_RULES: FantasyScoringRules = {
   minOversForEcon: 2,
 };
 
-function mergeRules(custom: any): FantasyScoringRules {
+export function mergeRules(custom: any): FantasyScoringRules {
   return { ...DEFAULT_RULES, ...(custom || {}) };
+}
+
+export interface BowlingSpell {
+  wicketsTaken: number;
+  maidens: number;
+  oversBowled: string;
+  runsConceded: number;
+}
+
+/** "2.3" is 2 overs and 3 balls, not the decimal 2.3. */
+export function ballsInCricketOvers(oversBowled: string, ballsPerOver = 6): number {
+  const [wholeRaw, ballsRaw] = String(oversBowled ?? '0').split('.');
+  const whole = Number.parseInt(wholeRaw, 10);
+  const balls = Number.parseInt(ballsRaw ?? '0', 10);
+  return (Number.isFinite(whole) ? whole : 0) * ballsPerOver + (Number.isFinite(balls) ? balls : 0);
+}
+
+export function formatCricketOvers(totalBalls: number, ballsPerOver = 6): string {
+  const safeBalls = Math.max(0, totalBalls);
+  const whole = Math.floor(safeBalls / ballsPerOver);
+  const balls = safeBalls % ballsPerOver;
+  return `${whole}.${balls}`;
+}
+
+/**
+ * Combine every spell in the match (including a super over) in cricket notation.
+ * Adding the printed overs as decimals turns 1.4 + 0.4 into 1.8 instead of 2.2,
+ * and keeping only the last spell's economy scores the whole match at that rate.
+ */
+export function aggregateBowlingSpells(
+  spells: BowlingSpell[],
+  ballsPerOver = 6,
+): { wicketsTaken: number; maidens: number; oversBowled: string; economyRate: string } | null {
+  if (spells.length === 0) return null;
+
+  let wicketsTaken = 0;
+  let maidens = 0;
+  let runsConceded = 0;
+  let balls = 0;
+  for (const spell of spells) {
+    wicketsTaken += spell.wicketsTaken;
+    maidens += spell.maidens;
+    runsConceded += spell.runsConceded;
+    balls += ballsInCricketOvers(spell.oversBowled, ballsPerOver);
+  }
+
+  const economyRate = balls > 0
+    ? ((runsConceded / balls) * ballsPerOver).toFixed(2)
+    : '0.00';
+
+  return {
+    wicketsTaken,
+    maidens,
+    oversBowled: formatCricketOvers(balls, ballsPerOver),
+    economyRate,
+  };
 }
 
 /**
@@ -135,11 +191,12 @@ export function calculatePlayerPoints(
     if (maidenPts > 0) breakdown.push({ reason: 'maidens', points: maidenPts });
     total += maidenPts;
 
-    // Economy bonus/penalty
+    // Economy bonus/penalty. A rate of 0.00 is a real spell (no runs conceded),
+    // not missing data — it qualifies for the best bonus.
     const overs = parseFloat(bowling.oversBowled || '0');
-    if (overs >= (rules.minOversForEcon ?? 2)) {
-      const econ = bowling.economyRate ? parseFloat(bowling.economyRate) : (overs > 0 ? 0 : 0);
-      if (econ > 0) {
+    if (overs >= (rules.minOversForEcon ?? 2) && bowling.economyRate != null && bowling.economyRate !== '') {
+      const econ = parseFloat(bowling.economyRate);
+      if (!Number.isNaN(econ)) {
         let econPts = 0;
         for (const t of rules.economyBonusThresholds ?? []) {
           if (econ <= t.max) { econPts = t.points; break; }
@@ -200,8 +257,8 @@ export async function scoreContest(contestId: string): Promise<void> {
 
     for (const playerId of playerIds) {
       let playerBatting: any = null;
-      let playerBowling: any = null;
       let playerFielding: any = null;
+      const bowlingSpells: BowlingSpell[] = [];
 
       // Aggregate across all innings
       for (const iId of inningsIds) {
@@ -222,15 +279,12 @@ export async function scoreContest(contestId: string): Promise<void> {
           where: and(eq(bowlingScorecard.inningsId, iId), eq(bowlingScorecard.playerId, playerId)),
         });
         if (bowl) {
-          if (!playerBowling) {
-            playerBowling = { wicketsTaken: 0, maidens: 0, oversBowled: '0', economyRate: null };
-          }
-          playerBowling.wicketsTaken += bowl.wicketsTaken;
-          playerBowling.maidens += bowl.maidens;
-          const prevOvers = parseFloat(playerBowling.oversBowled);
-          const addOvers = parseFloat(bowl.oversBowled);
-          playerBowling.oversBowled = String(prevOvers + addOvers);
-          playerBowling.economyRate = bowl.economyRate;
+          bowlingSpells.push({
+            wicketsTaken: bowl.wicketsTaken,
+            maidens: bowl.maidens,
+            oversBowled: String(bowl.oversBowled),
+            runsConceded: bowl.runsConceded,
+          });
         }
 
         const field = await db.query.fieldingScorecard.findFirst({
@@ -247,6 +301,7 @@ export async function scoreContest(contestId: string): Promise<void> {
         playerBatting.strikeRate = String((playerBatting.runsScored / playerBatting.ballsFaced) * 100);
       }
 
+      const playerBowling = aggregateBowlingSpells(bowlingSpells);
       const { total, breakdown } = calculatePlayerPoints(playerBatting, playerBowling, playerFielding, rules);
       teamTotal += total;
 
