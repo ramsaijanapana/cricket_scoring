@@ -18,6 +18,7 @@ import { MatchBreakScreen } from '../components/MatchBreakScreen';
 import { SpectatorBadge } from '../components/SpectatorBadge';
 import { LivePredictionChart } from '../components/charts/LivePredictionChart';
 import { useDocumentTitle, matchDocumentTitle } from '../hooks/useDocumentTitle';
+import { applyOfflineDeliveryOutcome, legalBallsFromOvers } from './scoring/utils';
 
 type ExtrasMode = 'normal' | 'wide' | 'noball' | 'bye' | 'legbye' | 'penalty';
 
@@ -201,6 +202,11 @@ export function ScoringPage() {
     setPendingBowlerChange(false);
   }, [pendingBowlerChange, lastOverBowlerId]);
 
+  // Legal balls already bowled in this over. Offline scoring never hears
+  // overCompleted from the server, so the next queued ball would keep the
+  // same bowler and be rejected once the over is full.
+  const legalBallsRef = useRef<number | null>(null);
+
   const wicketModalRef = useRef<HTMLDivElement>(null);
   const firstFocusableRef = useRef<HTMLButtonElement>(null);
   const newBatsmanModalRef = useRef<HTMLDivElement>(null);
@@ -260,18 +266,65 @@ export function ScoringPage() {
     };
   }, [matchId]);
 
+  // Keep the offline over-count aligned with the server while we are online
+  // and nothing is waiting to sync. Pending balls still need the local count.
+  useEffect(() => {
+    if (!currentInnings || !isOnline) return;
+    if (useScoringStore.getState().syncStatus === 'pending') return;
+    legalBallsRef.current = legalBallsFromOvers(currentInnings.totalOvers || '0.0');
+  }, [currentInnings?.id, currentInnings?.totalOvers, isOnline]);
+
   // Record delivery
   const deliveryMutation = useMutation({
     mutationFn: async (input: any) => {
       if (!isOnline) {
         await offlineStore.queueDelivery(matchId!, input);
         setSyncStatus('pending', (useScoringStore.getState().pendingCount) + 1);
-        return { offline: true };
+        return { offline: true, input };
       }
       return api.recordDelivery(matchId!, input);
     },
     onSuccess: (result: any) => {
+      if (result?.offline) {
+        if (legalBallsRef.current === null) {
+          legalBallsRef.current = legalBallsFromOvers(currentInnings?.totalOvers || '0.0');
+        }
+        const outcome = applyOfflineDeliveryOutcome(
+          {
+            strikerId: result.input.striker_id,
+            nonStrikerId: result.input.non_striker_id,
+            legalBallsInOver: legalBallsRef.current,
+            isFreeHit,
+          },
+          {
+            runs_batsman: result.input.runs_batsman ?? 0,
+            extra_type: result.input.extra_type ?? null,
+            is_wicket: !!result.input.is_wicket,
+            dismissed_player_id: result.input.dismissed_player_id ?? null,
+          },
+        );
+        legalBallsRef.current = outcome.legalBallsInOver;
+        setCurrentStrikerId(outcome.strikerId);
+        setCurrentNonStrikerId(outcome.nonStrikerId);
+        setIsFreeHit(outcome.nextIsFreeHit);
+        if (outcome.strikerId === 'PENDING_NEW_BATSMAN' || outcome.nonStrikerId === 'PENDING_NEW_BATSMAN') {
+          setDismissedPlayerId(result.input.dismissed_player_id || null);
+          setShowNewBatsmanModal(true);
+        }
+        if (outcome.overCompleted) {
+          useScoringStore.getState().clearRecentBalls();
+          setLastOverBowlerId(currentBowlerId);
+          setShowBowlerSelect(true);
+          setPendingBowlerChange(true);
+        }
+        setExtrasMode('normal');
+        return;
+      }
+
       if (!('offline' in result)) {
+        if (result.scorecardSnapshot?.innings_overs != null) {
+          legalBallsRef.current = legalBallsFromOvers(result.scorecardSnapshot.innings_overs);
+        }
         queryClient.invalidateQueries({ queryKey: ['match', matchId] });
 
         // Capture commentary from delivery response for the editor
