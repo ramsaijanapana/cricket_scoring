@@ -4,9 +4,9 @@
 
 ## Current State
 
-- Updated: 2026-12-05T11:12:29.366Z
+- Updated: 2026-12-05T11:13:03.518Z
 - Branch: cursor/critical-bug-identification-4f4b
-- Head: dadd810
+- Head: bd0701f
 - Focus: offline scoring crease
 
 ## Latest Summary
@@ -31,13 +31,18 @@
 
 ## Working Tree Snapshot
 
-- Changed files: 3
+- Changed files: 0
 - Staged files: 0
-- apps/web/src/pages/ScoringPage.tsx
-- apps/web/src/pages/scoring/utils.ts
-- apps/web/src/pages/scoring/offline-delivery.test.ts
+- No working tree changes detected.
 
 ## Recent Checkpoints
+
+### 2026-12-05T11:13:03.518Z — offline scoring crease
+
+- Actor: ubuntu
+- Summary: Offline scoring now rotates strike and closes the over locally, so queued balls name the batter who faced them and the next over is not rejected for the same bowler.
+- Next: Review the offline crease fix.
+- Verified: web vitest 89 passed
 
 ### 2026-12-05T11:12:29.366Z — offline scoring crease
 
@@ -66,13 +71,6 @@
 - Summary: P3 a11y: @axe-core/playwright e2e for Home/Login/Scoring; Layout/NotificationBell/ScoringPage modal+keyboard fixes; contrast tokens; CommentaryEditor syntax fix
 - Next: Continue P3 sprint or wire a11y into CI
 - Verified: Playwright 12/12; web vitest 82/82
-
-### 2026-06-22T15:16:26.155Z — P3 mobile polish
-
-- Actor: test
-- Summary: P3 mobile polish: NativeWind className tsc fix via nativewind-env.d.ts augmentations; landscape scorer hint + side panel layout; haptics tests (wicket=heavy, boundary=medium); live match tab badge on Score tab; assorted mobile tsc fixes
-- Next: Continue P3 sprint agents; commit when ready
-- Verified: apps/mobile tsc clean; npm test 56/56
 
 ## Workflow Rule
 
