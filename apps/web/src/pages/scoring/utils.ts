@@ -63,6 +63,86 @@ export function buildDeliveryDescription(runs: number, extras: ExtrasMode, isWic
   return parts.join(' + ') || 'Delivery recorded';
 }
 
+/** Legal balls already bowled in the current over, from a cricket overs string such as "12.4". */
+export function legalBallsFromOvers(overs: string | number | null | undefined): number {
+  const raw = String(overs ?? '0.0');
+  const balls = parseInt(raw.split('.')[1] ?? '0', 10);
+  return Number.isFinite(balls) ? balls : 0;
+}
+
+export interface OfflineCrease {
+  strikerId: string;
+  nonStrikerId: string;
+  /** Legal balls already completed in the over before this delivery. */
+  legalBallsInOver: number;
+  /** True when the delivery about to be recorded is a free hit. */
+  isFreeHit: boolean;
+}
+
+export interface OfflineDeliveryInput {
+  runs_batsman: number;
+  extra_type: string | null;
+  is_wicket: boolean;
+  dismissed_player_id?: string | null;
+}
+
+export interface OfflineDeliveryOutcome extends OfflineCrease {
+  overCompleted: boolean;
+  nextIsFreeHit: boolean;
+}
+
+/**
+ * Crease after a ball that was queued offline, before the server sees it.
+ *
+ * The scorer keeps sending deliveries with whatever striker and bowler are
+ * selected. If those ids are not advanced here, every queued ball names the
+ * opening striker, and the first ball of the next over still names the bowler
+ * who just finished — the API rejects that ball and the runs are dropped.
+ *
+ * Rotation matches `resolveStrikerRotation` in the scoring engine: odd
+ * batsman runs, then the end of an over. `ballsPerOver` must match the
+ * format the server will use when the queue is replayed.
+ */
+export function applyOfflineDeliveryOutcome(
+  crease: OfflineCrease,
+  input: OfflineDeliveryInput,
+  ballsPerOver = 6,
+): OfflineDeliveryOutcome {
+  const extra = input.extra_type;
+  const isLegal = extra !== 'wide' && extra !== 'noball';
+  const newLegalBalls = isLegal ? crease.legalBallsInOver + 1 : crease.legalBallsInOver;
+  const overCompleted = isLegal && newLegalBalls >= ballsPerOver;
+
+  let newStriker = crease.strikerId;
+  let newNonStriker = crease.nonStrikerId;
+
+  if ((input.runs_batsman ?? 0) % 2 === 1) {
+    [newStriker, newNonStriker] = [newNonStriker, newStriker];
+  }
+  if (overCompleted) {
+    [newStriker, newNonStriker] = [newNonStriker, newStriker];
+  }
+  if (input.is_wicket && input.dismissed_player_id) {
+    if (input.dismissed_player_id === newStriker) {
+      newStriker = 'PENDING_NEW_BATSMAN';
+    } else if (input.dismissed_player_id === newNonStriker) {
+      newNonStriker = 'PENDING_NEW_BATSMAN';
+    }
+  }
+
+  const nextIsFreeHit = extra === 'noball'
+    || (crease.isFreeHit && (extra === 'wide' || extra === 'noball'));
+
+  return {
+    strikerId: newStriker,
+    nonStrikerId: newNonStriker,
+    legalBallsInOver: overCompleted ? 0 : newLegalBalls,
+    isFreeHit: nextIsFreeHit,
+    overCompleted,
+    nextIsFreeHit,
+  };
+}
+
 export function computeRunRate(totalRuns: number, oversStr: string) {
   const oversNum = parseFloat(String(oversStr));
   const completedOvers = Math.floor(oversNum);
