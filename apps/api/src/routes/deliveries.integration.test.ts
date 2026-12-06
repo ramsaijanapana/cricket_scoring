@@ -130,3 +130,65 @@ describe('POST /api/v1/matches/:id/deliveries', () => {
     expect(orchestrateDeliveryRecorded).not.toHaveBeenCalled();
   });
 });
+
+describe('DELETE /api/v1/matches/:id/deliveries/last', () => {
+  let app: ReturnType<typeof Fastify>;
+  const originalAllowDevAuth = env.ALLOW_DEV_AUTH;
+
+  beforeAll(async () => {
+    env.ALLOW_DEV_AUTH = false;
+    app = Fastify();
+    await app.register(fastifyJwt, { secret: 'test-secret' });
+
+    app.addHook('onRequest', async (request) => {
+      const authHeader = request.headers.authorization;
+      if (authHeader?.startsWith('Bearer ')) {
+        try {
+          const decoded = await request.jwtVerify();
+          (request as any).user = decoded;
+        } catch {
+          // leave user unset — route preHandler will reject
+        }
+      }
+    });
+
+    await app.register(deliveryRoutes, { prefix: '/api/v1/matches' });
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    env.ALLOW_DEV_AUTH = originalAllowDevAuth;
+    await app.close();
+  });
+
+  function signToken(roles: string[]) {
+    return app.jwt.sign({ sub: 'user-123', roles });
+  }
+
+  it('returns the undone ball crease so the scorer can face the next ball', async () => {
+    const token = signToken(['scorer']);
+    vi.mocked(scoringEngine.undoLastBall).mockResolvedValue({
+      success: true,
+      overriddenId: '55555555-5555-4555-8555-555555555555',
+      strikerId: validDeliveryBody.striker_id,
+      nonStrikerId: validDeliveryBody.non_striker_id,
+      bowlerId: validDeliveryBody.bowler_id,
+    });
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `${POST_URL}/last`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { inningsId: '66666666-6666-4666-8666-666666666666' },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({
+      success: true,
+      overriddenDeliveryId: '55555555-5555-4555-8555-555555555555',
+      strikerId: validDeliveryBody.striker_id,
+      nonStrikerId: validDeliveryBody.non_striker_id,
+      bowlerId: validDeliveryBody.bowler_id,
+    });
+  });
+});

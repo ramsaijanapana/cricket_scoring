@@ -497,7 +497,13 @@ export class ScoringEngine {
    * Per context.md: marks the delivery as overridden (immutable — does NOT delete).
    * Wrapped in a transaction for atomicity.
    */
-  async undoLastBall(matchId: string, inningsId: string): Promise<{ success: boolean; overriddenId?: string }> {
+  async undoLastBall(matchId: string, inningsId: string): Promise<{
+    success: boolean;
+    overriddenId?: string;
+    strikerId?: string;
+    nonStrikerId?: string;
+    bowlerId?: string;
+  }> {
     return db.transaction(async (tx) => {
       const lastDelivery = await tx.query.delivery.findFirst({
         where: and(
@@ -770,7 +776,15 @@ export class ScoringEngine {
         }
       }
 
-      return { success: true, overriddenId: lastDelivery.id };
+      return {
+        success: true,
+        overriddenId: lastDelivery.id,
+        // Crease that faced this ball. The client must face the next ball from here;
+        // the post-ball rotation is no longer valid once the ball is undone.
+        strikerId: lastDelivery.strikerId,
+        nonStrikerId: lastDelivery.nonStrikerId,
+        bowlerId: lastDelivery.bowlerId,
+      };
     });
   }
 
