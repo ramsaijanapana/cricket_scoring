@@ -18,6 +18,7 @@ import { MatchBreakScreen } from '../components/MatchBreakScreen';
 import { SpectatorBadge } from '../components/SpectatorBadge';
 import { LivePredictionChart } from '../components/charts/LivePredictionChart';
 import { useDocumentTitle, matchDocumentTitle } from '../hooks/useDocumentTitle';
+import { creaseAfterDelivery, creaseAfterUndo } from './scoring/crease';
 
 type ExtrasMode = 'normal' | 'wide' | 'noball' | 'bye' | 'legbye' | 'penalty';
 
@@ -152,6 +153,7 @@ export function ScoringPage() {
   const [isFreeHit, setIsFreeHit] = useState(false);
   const [showNewBatsmanModal, setShowNewBatsmanModal] = useState(false);
   const [dismissedPlayerId, setDismissedPlayerId] = useState<string | null>(null);
+  const [pendingCrease, setPendingCrease] = useState<'striker' | 'nonStriker' | null>(null);
 
   // Innings/match completion state
   const [inningsCompleted, setInningsCompleted] = useState(false);
@@ -280,15 +282,21 @@ export function ScoringPage() {
           setDeliveryVersion((v) => v + 1);
         }
 
-        // Update strike from server response (cricket rotation rules applied server-side)
-        if (result.newStrikerId) setCurrentStrikerId(result.newStrikerId);
-        if (result.newNonStrikerId) setCurrentNonStrikerId(result.newNonStrikerId);
+        // Strike rotation is applied server-side. Never store the wicket sentinel
+        // as a player id — the next delivery would fail validation or credit the
+        // wrong batter. The open end stays empty until a new batter is chosen.
+        const creaseUpdate = creaseAfterDelivery(
+          { strikerId: currentStrikerId, nonStrikerId: currentNonStrikerId },
+          { newStrikerId: result.newStrikerId, newNonStrikerId: result.newNonStrikerId },
+        );
+        setCurrentStrikerId(creaseUpdate.crease.strikerId);
+        setCurrentNonStrikerId(creaseUpdate.crease.nonStrikerId);
+        setPendingCrease(creaseUpdate.pendingEnd);
 
         // Free-hit: next ball is free hit if this was a no-ball
         setIsFreeHit(result.delivery?.extraType === 'noball');
 
-        // New batsman needed after wicket
-        if (result.newStrikerId === 'PENDING_NEW_BATSMAN' || result.newNonStrikerId === 'PENDING_NEW_BATSMAN') {
+        if (creaseUpdate.pendingEnd) {
           setDismissedPlayerId(result.delivery?.dismissedId || null);
           setShowNewBatsmanModal(true);
         }
@@ -342,9 +350,24 @@ export function ScoringPage() {
   // Undo
   const undoMutation = useMutation({
     mutationFn: () => api.undoLastBall(matchId!, currentInnings?.id ?? ''),
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ['match', matchId] });
       setToastVisible(false);
+
+      const restored = creaseAfterUndo(result ?? {});
+      if (restored.strikerId) setCurrentStrikerId(restored.strikerId);
+      if (restored.nonStrikerId) setCurrentNonStrikerId(restored.nonStrikerId);
+      if (restored.bowlerId) {
+        setCurrentBowlerId(restored.bowlerId);
+        setPendingBowlerChange(false);
+        setShowBowlerSelect(false);
+      }
+      setPendingCrease(null);
+      setShowNewBatsmanModal(false);
+      setDismissedPlayerId(null);
+      useScoringStore.setState((state) => ({
+        recentBalls: state.recentBalls.slice(0, -1),
+      }));
     },
   });
 
@@ -379,10 +402,10 @@ export function ScoringPage() {
     if (!currentInnings) return;
 
     // Set striker/non-striker from scorecard if not already tracked
-    if (!currentStrikerId && notOutBatsmen.length > 0) {
+    if (!currentStrikerId && notOutBatsmen.length > 0 && pendingCrease !== 'striker') {
       setCurrentStrikerId(notOutBatsmen[0]?.playerId || battingXi[0] || null);
     }
-    if (!currentNonStrikerId && notOutBatsmen.length > 1) {
+    if (!currentNonStrikerId && notOutBatsmen.length > 1 && pendingCrease !== 'nonStriker') {
       setCurrentNonStrikerId(notOutBatsmen[1]?.playerId || battingXi[1] || null);
     }
     if (!currentBowlerId) {
@@ -392,7 +415,7 @@ export function ScoringPage() {
         .sort((a: any, b: any) => parseFloat(b.oversBowled || '0') - parseFloat(a.oversBowled || '0'))[0];
       setCurrentBowlerId(activeBowler?.playerId || bowlingXi[0] || null);
     }
-  }, [currentInnings?.id, notOutBatsmen.length, bowlingScorecard.length]);
+  }, [currentInnings?.id, notOutBatsmen.length, bowlingScorecard.length, pendingCrease]);
 
   // Find scorecard entries for the currently tracked striker/non-striker
   const striker = battingScorecard.find((b: any) => b.playerId === currentStrikerId) || notOutBatsmen[0] || null;
@@ -486,6 +509,10 @@ export function ScoringPage() {
 
   const recordRuns = useCallback((runs: number) => {
     if (!currentInnings) return;
+    if (pendingCrease) {
+      setShowNewBatsmanModal(true);
+      return;
+    }
 
     const input: any = {
       client_id: crypto.randomUUID(),
@@ -523,10 +550,10 @@ export function ScoringPage() {
     const desc = buildDeliveryDescription(runs, extrasMode, false);
     setToastMessage(desc);
     setToastVisible(true);
-  }, [currentInnings, extrasMode, deliveryMutation, addRecentBall, battingXi, bowlingXi, currentStrikerId, currentNonStrikerId, currentBowlerId]);
+  }, [currentInnings, extrasMode, deliveryMutation, addRecentBall, battingXi, bowlingXi, currentStrikerId, currentNonStrikerId, currentBowlerId, pendingCrease]);
 
   const recordWicket = useCallback((wicketType: string, runsOnWicket = 0, dismissedId?: string) => {
-    if (!currentInnings) return;
+    if (!currentInnings || pendingCrease) return;
 
     // For run-out, the dismissed player can be either striker or non-striker
     // For all other dismissals, it's always the striker
@@ -567,7 +594,7 @@ export function ScoringPage() {
 
     setToastMessage('Wicket!');
     setToastVisible(true);
-  }, [currentInnings, deliveryMutation, addRecentBall, battingXi, bowlingXi, currentStrikerId, currentNonStrikerId, currentBowlerId]);
+  }, [currentInnings, deliveryMutation, addRecentBall, battingXi, bowlingXi, currentStrikerId, currentNonStrikerId, currentBowlerId, pendingCrease]);
 
   // Wicket modal: close on Escape + focus trap
   useEffect(() => {
@@ -636,12 +663,12 @@ export function ScoringPage() {
 
       const key = e.key.toLowerCase();
       if (key === 'w') {
-        if (inningsCompleted || matchCompleted || pendingBowlerChange) return;
+        if (inningsCompleted || matchCompleted || pendingBowlerChange || pendingCrease) return;
         e.preventDefault();
         setShowWicketModal(true);
         return;
       }
-      if (inningsCompleted || matchCompleted || pendingBowlerChange || deliveryMutation.isPending) return;
+      if (inningsCompleted || matchCompleted || pendingBowlerChange || pendingCrease || deliveryMutation.isPending) return;
       if (key >= '0' && key <= '6') {
         e.preventDefault();
         recordRuns(parseInt(key, 10));
@@ -653,6 +680,7 @@ export function ScoringPage() {
     inningsCompleted,
     matchCompleted,
     pendingBowlerChange,
+    pendingCrease,
     deliveryMutation.isPending,
     showWicketModal,
     showNewBatsmanModal,
@@ -706,7 +734,7 @@ export function ScoringPage() {
   const bowlerStats = currentBowler ? getBowlStats(currentBowler) : null;
 
   // All scoring controls disabled when innings or match is completed
-  const scoringDisabled = inningsCompleted || matchCompleted;
+  const scoringDisabled = inningsCompleted || matchCompleted || pendingCrease !== null;
 
   const activeBreak: 'innings_break' | 'rain_delay' | null =
     breakStatus
@@ -1098,6 +1126,16 @@ export function ScoringPage() {
           </div>
         ))}
       </motion.div>
+
+      {pendingCrease && !showNewBatsmanModal && (
+        <button
+          type="button"
+          onClick={() => setShowNewBatsmanModal(true)}
+          className="w-full min-h-[48px] rounded-2xl bg-cricket-gold/15 text-cricket-gold border-2 border-cricket-gold/30 font-bold text-sm"
+        >
+          Select the next batsman to continue scoring
+        </button>
+      )}
 
       {/* ── Run buttons: Row 1 (0 1 2 3) ────────────────────────────── */}
       <motion.div
@@ -1587,12 +1625,12 @@ export function ScoringPage() {
                         aria-label={`Select ${name} as new batsman`}
                         whileTap={reduceMotion ? undefined : { scale: 0.95 }}
                         onClick={() => {
-                          // Replace the PENDING slot with the selected batsman
-                          if (currentStrikerId === 'PENDING_NEW_BATSMAN') {
+                          if (pendingCrease === 'striker') {
                             setCurrentStrikerId(pid);
-                          } else if (currentNonStrikerId === 'PENDING_NEW_BATSMAN') {
+                          } else if (pendingCrease === 'nonStriker') {
                             setCurrentNonStrikerId(pid);
                           }
+                          setPendingCrease(null);
                           setShowNewBatsmanModal(false);
                           setDismissedPlayerId(null);
                         }}

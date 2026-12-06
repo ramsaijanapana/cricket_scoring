@@ -171,7 +171,13 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
 
     orchestrateDeliveryUndone(req.params.id, result.overriddenId!);
 
-    return { success: true, overriddenDeliveryId: result.overriddenId };
+    return {
+      success: true,
+      overriddenDeliveryId: result.overriddenId,
+      strikerId: result.strikerId,
+      nonStrikerId: result.nonStrikerId,
+      bowlerId: result.bowlerId,
+    };
   });
 
   // Correct a past delivery — creates override record (immutable)

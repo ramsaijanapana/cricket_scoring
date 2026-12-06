@@ -338,7 +338,13 @@ export const api = {
   recordDelivery: (matchId: string, data: RecordDeliveryInput) =>
     request<RecordDeliveryResult>(`/matches/${matchId}/deliveries`, { method: 'POST', body: JSON.stringify(data) }),
   undoLastBall: (matchId: string, inningsId: string) =>
-    request<{ success: boolean }>(`/matches/${matchId}/deliveries/last`, {
+    request<{
+      success: boolean;
+      overriddenDeliveryId?: string;
+      strikerId?: string;
+      nonStrikerId?: string;
+      bowlerId?: string;
+    }>(`/matches/${matchId}/deliveries/last`, {
       method: 'DELETE',
       body: JSON.stringify({ inningsId }),
     }),
