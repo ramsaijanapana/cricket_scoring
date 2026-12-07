@@ -169,7 +169,7 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(404).send({ error: 'No delivery to undo' });
     }
 
-    orchestrateDeliveryUndone(req.params.id, result.overriddenId!);
+    await orchestrateDeliveryUndone(req.params.id, result.overriddenId!);
 
     return { success: true, overriddenDeliveryId: result.overriddenId };
   });
