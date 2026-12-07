@@ -8,7 +8,7 @@ import {
   queueScoringEventFanout,
   type ScoringNotificationPayload,
 } from './notification-service';
-import { cacheSet, cacheInvalidate } from './cache';
+import { cacheSet, cacheInvalidate, invalidateMatchCache } from './cache';
 import { eq, and, desc } from 'drizzle-orm';
 import type { MilestoneEvent } from '@cricket/shared';
 import type { ScoringResult } from '../engine/scoring-engine';
@@ -366,12 +366,17 @@ export function orchestrateDeliveryRecorded(
 /**
  * Post-undo side effects: cache invalidation and status broadcast.
  */
-export function orchestrateDeliveryUndone(matchId: string, overriddenDeliveryId: string): void {
-  cacheInvalidate(`match:${matchId}:live_score`);
-  cacheInvalidate(`match:${matchId}:scorecard`);
+export function orchestrateDeliveryUndone(matchId: string, overriddenDeliveryId: string): Promise<void> {
+  // Include match detail. That cache holds innings status for five minutes,
+  // so an undone completing ball would otherwise still load as innings over.
+  // Callers must await this before responding, or the scorer's refetch can
+  // read the old "innings over" snapshot and put the lock back.
+  const cacheCleared = invalidateMatchCache(matchId);
 
   broadcast.status(matchId, {
     status: 'undo',
     reason: `Ball ${overriddenDeliveryId} undone`,
   });
+
+  return cacheCleared;
 }

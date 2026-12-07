@@ -18,6 +18,7 @@ import { MatchBreakScreen } from '../components/MatchBreakScreen';
 import { SpectatorBadge } from '../components/SpectatorBadge';
 import { LivePredictionChart } from '../components/charts/LivePredictionChart';
 import { useDocumentTitle, matchDocumentTitle } from '../hooks/useDocumentTitle';
+import { inningsIdForUndo } from './scoring/innings-for-undo';
 
 type ExtrasMode = 'normal' | 'wide' | 'noball' | 'bye' | 'legbye' | 'penalty';
 
@@ -93,7 +94,7 @@ function UndoToast({ message, visible, onUndo, onDismiss, reduceMotion }: UndoTo
     <AnimatePresence>
       {visible && (
         <motion.div
-          className="fixed bottom-20 left-1/2 z-40 max-w-sm w-[calc(100%-2rem)]"
+          className="fixed bottom-20 left-1/2 z-[80] max-w-sm w-[calc(100%-2rem)]"
           style={{ x: '-50%' }}
           initial={reduceMotion ? { opacity: 0 } : { y: 100, opacity: 0 }}
           animate={reduceMotion ? { opacity: 1 } : { y: 0, opacity: 1 }}
@@ -250,6 +251,12 @@ export function ScoringPage() {
         wickets: (completedInnings as any)?.totalWickets ?? 0,
         overs: (completedInnings as any)?.totalOvers ?? '0.0',
       });
+    } else if (currentInnings) {
+      // Undo reopens the innings. A live innings means the break / match-over
+      // lock from the ball that was just reversed no longer applies.
+      setInningsCompleted(false);
+      setMatchCompleted(false);
+      setCompletionInfo(null);
     }
   }, [matchData?.status, currentInnings?.id, completedInnings?.id]);
 
@@ -341,10 +348,22 @@ export function ScoringPage() {
 
   // Undo
   const undoMutation = useMutation({
-    mutationFn: () => api.undoLastBall(matchId!, currentInnings?.id ?? ''),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['match', matchId] });
+    mutationFn: () => {
+      const inningsId = inningsIdForUndo(matchData?.innings);
+      if (!matchId || !inningsId) {
+        return Promise.reject(new Error('No innings to undo'));
+      }
+      return api.undoLastBall(matchId, inningsId);
+    },
+    onSuccess: async () => {
+      setInningsCompleted(false);
+      setMatchCompleted(false);
+      setCompletionInfo(null);
       setToastVisible(false);
+      // Drop an in-flight refetch of the pre-undo match so it cannot put the
+      // innings-break lock back after the server has reopened the innings.
+      await queryClient.cancelQueries({ queryKey: ['match', matchId] });
+      await queryClient.invalidateQueries({ queryKey: ['match', matchId] });
     },
   });
 
@@ -1295,7 +1314,7 @@ export function ScoringPage() {
         aria-label="Undo last ball"
         whileTap={reduceMotion ? undefined : { scale: 0.85 }}
         transition={{ type: 'spring', stiffness: 400, damping: 15 }}
-        className="fixed bottom-4 right-4 z-30 w-11 h-11 min-w-0 min-h-0 rounded-full
+        className="fixed bottom-4 right-4 z-[70] w-11 h-11 min-w-0 min-h-0 rounded-full
           bg-[var(--bg-card)] border border-[var(--border-medium)] shadow-lg
           flex items-center justify-center text-cricket-gold
           hover:bg-[var(--bg-hover)] transition-colors duration-150
