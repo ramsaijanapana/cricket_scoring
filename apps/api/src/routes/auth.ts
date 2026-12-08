@@ -25,6 +25,16 @@ function buildJwtPayload(user: { id: string; email: string; role: string }) {
   };
 }
 
+/** Drop every refresh token for a user so a reset or deactivation cannot be replayed. */
+async function revokeAllSessions(userId: string) {
+  const sessionKey = `sessions:${userId}`;
+  const tokens = await redis.smembers(sessionKey);
+  for (const token of tokens) {
+    await redis.del(`refresh:${token}`);
+  }
+  await redis.del(sessionKey);
+}
+
 export const authRoutes: FastifyPluginAsync = async (app) => {
   // --- Rate limiting for sensitive auth routes (per IP + path) ---
   const strictRateLimit = {
@@ -171,6 +181,19 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         role: string;
       };
 
+      const [account] = await db
+        .select({ id: appUser.id, isActive: appUser.isActive })
+        .from(appUser)
+        .where(eq(appUser.id, userData.userId))
+        .limit(1);
+
+      // A deactivated account must not mint a new access token from a leftover refresh token.
+      if (!account || !account.isActive) {
+        await revokeAllSessions(userData.userId);
+        await redis.del(`refresh:${refresh_token}`);
+        return reply.status(401).send({ error: 'Account is deactivated' });
+      }
+
       // Invalidate the old refresh token
       await redis.del(`refresh:${refresh_token}`);
       await redis.srem(`sessions:${userData.userId}`, refresh_token);
@@ -249,7 +272,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       if (user) {
         const resetToken = randomUUID();
         await redis.set(`reset:${resetToken}`, user.id, 'EX', RESET_TOKEN_TTL_SECONDS);
-        request.log.info({ resetToken, userId: user.id }, 'Password reset token generated (dev)');
+        request.log.info({ userId: user.id }, 'Password reset token generated');
         await sendPasswordResetEmail(email, resetToken);
       }
 
@@ -265,8 +288,12 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   app.post('/reset-password', async (request, reply) => {
     const { token, newPassword } = request.body as { token: string; newPassword: string };
 
-    if (!token || !newPassword) {
+    if (typeof token !== 'string' || typeof newPassword !== 'string' || !token || !newPassword) {
       return reply.status(400).send({ error: 'token and newPassword are required' });
+    }
+
+    if (newPassword.length < 8) {
+      return reply.status(400).send({ error: 'Password must be at least 8 characters' });
     }
 
     try {
@@ -286,6 +313,9 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         .update(appUser)
         .set({ passwordHash })
         .where(eq(appUser.id, userId));
+
+      // Stolen refresh tokens must die with the password they were issued under.
+      await revokeAllSessions(userId);
 
       // Delete the used reset token
       await redis.del(`reset:${token}`);
