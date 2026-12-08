@@ -24,6 +24,7 @@ const redisMocks = vi.hoisted(() => {
     }),
     del: vi.fn(async (key: string) => {
       store.delete(key);
+      sets.delete(key);
       return 1;
     }),
     srem: vi.fn(async (key: string, member: string) => {
@@ -35,6 +36,7 @@ const redisMocks = vi.hoisted(() => {
       sets.get(key)!.add(member);
       return 1;
     }),
+    smembers: vi.fn(async (key: string) => Array.from(sets.get(key) ?? [])),
     reset() {
       store.clear();
       sets.clear();
@@ -43,9 +45,14 @@ const redisMocks = vi.hoisted(() => {
       this.del.mockClear();
       this.srem.mockClear();
       this.sadd.mockClear();
+      this.smembers.mockClear();
     },
   };
 });
+
+const dbMocks = vi.hoisted(() => ({
+  account: { id: 'user-123', isActive: true } as { id: string; isActive: boolean } | null,
+}));
 
 vi.mock('ioredis', () => ({
   default: class MockRedis {
@@ -54,14 +61,30 @@ vi.mock('ioredis', () => ({
     del = redisMocks.del;
     srem = redisMocks.srem;
     sadd = redisMocks.sadd;
+    smembers = redisMocks.smembers;
   },
+}));
+
+vi.mock('argon2', () => ({
+  hash: vi.fn(async () => 'hashed-password'),
+  argon2id: 2,
 }));
 
 vi.mock('../db/index', () => ({
   db: {
-    select: vi.fn(),
+    select: vi.fn(() => ({
+      from: vi.fn(() => ({
+        where: vi.fn(() => ({
+          limit: vi.fn(async () => (dbMocks.account ? [dbMocks.account] : [])),
+        })),
+      })),
+    })),
     insert: vi.fn(),
-    update: vi.fn(),
+    update: vi.fn(() => ({
+      set: vi.fn(() => ({
+        where: vi.fn(async () => []),
+      })),
+    })),
   },
 }));
 
@@ -88,6 +111,7 @@ describe('POST /api/v1/auth/refresh', () => {
 
   beforeEach(() => {
     redisMocks.reset();
+    dbMocks.account = { id: userData.userId, isActive: true };
   });
 
   it('returns 400 when refresh_token is missing', async () => {
@@ -153,5 +177,82 @@ describe('POST /api/v1/auth/refresh', () => {
     });
 
     expect(retry.statusCode).toBe(401);
+  });
+
+  it('rejects a refresh token after the account is deactivated', async () => {
+    const oldToken = 'deactivated-user-token';
+    redisMocks.store.set(`refresh:${oldToken}`, JSON.stringify(userData));
+    redisMocks.sets.set(`sessions:${userData.userId}`, new Set([oldToken, 'other-session']));
+    redisMocks.store.set('refresh:other-session', JSON.stringify(userData));
+    dbMocks.account = { id: userData.userId, isActive: false };
+
+    const res = await app.inject({
+      method: 'POST',
+      url: REFRESH_URL,
+      payload: { refresh_token: oldToken },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(JSON.parse(res.body)).toEqual({ error: 'Account is deactivated' });
+    expect(redisMocks.store.has(`refresh:${oldToken}`)).toBe(false);
+    expect(redisMocks.store.has('refresh:other-session')).toBe(false);
+    expect(redisMocks.sets.has(`sessions:${userData.userId}`)).toBe(false);
+  });
+});
+
+describe('POST /api/v1/auth/reset-password', () => {
+  let app: ReturnType<typeof Fastify>;
+
+  beforeAll(async () => {
+    app = Fastify();
+    await app.register(fastifyJwt, { secret: 'test-secret' });
+    await app.register(authRoutes, { prefix: '/api/v1/auth' });
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(() => {
+    redisMocks.reset();
+    dbMocks.account = { id: userData.userId, isActive: true };
+  });
+
+  it('rejects a new password shorter than 8 characters', async () => {
+    redisMocks.store.set('reset:reset-token', userData.userId);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/reset-password',
+      payload: { token: 'reset-token', newPassword: 'short' },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toEqual({ error: 'Password must be at least 8 characters' });
+    expect(redisMocks.store.has('reset:reset-token')).toBe(true);
+  });
+
+  it('revokes every refresh session when the password changes', async () => {
+    redisMocks.store.set('reset:reset-token', userData.userId);
+    redisMocks.sets.set(
+      `sessions:${userData.userId}`,
+      new Set(['stolen-refresh', 'phone-refresh']),
+    );
+    redisMocks.store.set('refresh:stolen-refresh', JSON.stringify(userData));
+    redisMocks.store.set('refresh:phone-refresh', JSON.stringify(userData));
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/reset-password',
+      payload: { token: 'reset-token', newPassword: 'new-password-1' },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({ message: 'Password reset successful' });
+    expect(redisMocks.store.has('reset:reset-token')).toBe(false);
+    expect(redisMocks.store.has('refresh:stolen-refresh')).toBe(false);
+    expect(redisMocks.store.has('refresh:phone-refresh')).toBe(false);
+    expect(redisMocks.sets.has(`sessions:${userData.userId}`)).toBe(false);
   });
 });
