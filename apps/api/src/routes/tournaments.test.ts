@@ -27,6 +27,7 @@ const dbMocks = vi.hoisted(() => {
     matchTeamFindMany: vi.fn(),
     teamFindMany: vi.fn(),
     inningsFindMany: vi.fn(),
+    formatFindMany: vi.fn(),
     returning,
     values,
     insert,
@@ -44,6 +45,7 @@ vi.mock('../db/index', () => ({
       matchTeam: { findMany: dbMocks.matchTeamFindMany },
       team: { findMany: dbMocks.teamFindMany },
       innings: { findMany: dbMocks.inningsFindMany },
+      matchFormatConfig: { findMany: dbMocks.formatFindMany },
     },
     insert: dbMocks.insert,
   },
@@ -88,6 +90,7 @@ describe('Tournament routes', () => {
     dbMocks.matchTeamFindMany.mockResolvedValue([]);
     dbMocks.teamFindMany.mockResolvedValue([]);
     dbMocks.inningsFindMany.mockResolvedValue([]);
+    dbMocks.formatFindMany.mockResolvedValue([]);
   });
 
   function signToken() {
@@ -173,5 +176,85 @@ describe('Tournament routes', () => {
 
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toEqual({ pointsTable: [] });
+  });
+
+  it('charges an all-out side its full allotment and ignores the super over', async () => {
+    const formatId = '22222222-2222-4222-8222-222222222222';
+    const matchId = '33333333-3333-4333-8333-333333333333';
+    const teamA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const teamB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+    dbMocks.tournamentFindFirst.mockResolvedValueOnce(mockTournament);
+    dbMocks.matchFindMany.mockResolvedValueOnce([{
+      id: matchId,
+      status: 'completed',
+      formatConfigId: formatId,
+      isDlsApplied: false,
+      winnerTeamId: teamB,
+      isDeleted: false,
+    }]);
+    dbMocks.formatFindMany.mockResolvedValueOnce([{ id: formatId, oversPerInnings: 20 }]);
+    dbMocks.matchTeamFindMany.mockResolvedValueOnce([
+      { matchId, teamId: teamA },
+      { matchId, teamId: teamB },
+    ]);
+    dbMocks.teamFindMany.mockResolvedValueOnce([
+      { id: teamA, name: 'Team A' },
+      { id: teamB, name: 'Team B' },
+    ]);
+    dbMocks.inningsFindMany.mockResolvedValueOnce([
+      {
+        matchId,
+        battingTeamId: teamA,
+        bowlingTeamId: teamB,
+        totalRuns: 100,
+        totalOvers: '15.2',
+        allOut: true,
+        isSuperOver: false,
+      },
+      {
+        matchId,
+        battingTeamId: teamB,
+        bowlingTeamId: teamA,
+        totalRuns: 101,
+        totalOvers: '10.1',
+        allOut: false,
+        isSuperOver: false,
+      },
+      {
+        matchId,
+        battingTeamId: teamA,
+        bowlingTeamId: teamB,
+        totalRuns: 18,
+        totalOvers: '1.0',
+        allOut: false,
+        isSuperOver: true,
+      },
+      {
+        matchId,
+        battingTeamId: teamB,
+        bowlingTeamId: teamA,
+        totalRuns: 6,
+        totalOvers: '0.4',
+        allOut: false,
+        isSuperOver: true,
+      },
+    ]);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `${BASE_URL}/${TOURNAMENT_ID}/points-table`,
+    });
+
+    expect(res.statusCode).toBe(200);
+    const { pointsTable } = JSON.parse(res.body);
+    const rowA = pointsTable.find((row: { teamId: string }) => row.teamId === teamA);
+    const rowB = pointsTable.find((row: { teamId: string }) => row.teamId === teamB);
+    const chaseOvers = 10 + 1 / 6;
+    // 100/20 faced, 101 conceded from 10.1. Super-over 18 and 6 must not move this.
+    expect(rowA.nrr).toBeCloseTo(100 / 20 - 101 / chaseOvers, 3);
+    expect(rowB.nrr).toBeCloseTo(101 / chaseOvers - 100 / 20, 3);
+    expect(rowA.points).toBe(0);
+    expect(rowB.points).toBe(2);
   });
 });
