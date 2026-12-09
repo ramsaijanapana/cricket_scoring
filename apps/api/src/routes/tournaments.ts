@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { db } from '../db/index';
-import { tournament, match, matchTeam, innings, team } from '../db/schema/index';
+import { tournament, match, matchTeam, innings, team, matchFormatConfig } from '../db/schema/index';
 import { eq, and, inArray } from 'drizzle-orm';
 import { requireAuth } from '../middleware/auth';
 import { parsePagination, paginatedResponse } from '../middleware/pagination';
@@ -21,6 +21,25 @@ function oversToDecimal(overs: string | number): number {
   const wholeOvers = parseInt(parts[0], 10) || 0;
   const balls = parseInt(parts[1] || '0', 10);
   return wholeOvers + balls / 6;
+}
+
+/**
+ * Overs charged to NRR for one innings.
+ * Super overs are excluded. A side that is all out is charged its full
+ * allotment, not the overs bowled before the last wicket. Rain-reduced
+ * allotments are not stored on the innings, so a DLS match keeps the
+ * overs actually bowled instead of the original format length.
+ */
+function oversChargedForNrr(
+  inn: { totalOvers: string | number; allOut: boolean; isSuperOver: boolean },
+  allottedOvers: number | null,
+  dlsApplied: boolean,
+): number | null {
+  if (inn.isSuperOver) return null;
+  if (!dlsApplied && inn.allOut && allottedOvers != null && allottedOvers > 0) {
+    return allottedOvers;
+  }
+  return oversToDecimal(inn.totalOvers);
 }
 
 function computeNRR(stats: TeamMatchStats): number {
@@ -213,6 +232,14 @@ export const tournamentRoutes: FastifyPluginAsync = async (app) => {
     const matchIds = completedMatches.map((m) => m.id);
     if (matchIds.length === 0) return { pointsTable: [] };
 
+    const formatIds = [...new Set(completedMatches.map((m) => m.formatConfigId))];
+    const formats = formatIds.length > 0
+      ? await db.query.matchFormatConfig.findMany({
+          where: inArray(matchFormatConfig.id, formatIds),
+        })
+      : [];
+    const formatById = Object.fromEntries(formats.map((f) => [f.id, f]));
+
     const allMatchTeams = await db.query.matchTeam.findMany({
       where: inArray(matchTeam.matchId, matchIds),
     });
@@ -286,17 +313,24 @@ export const tournamentRoutes: FastifyPluginAsync = async (app) => {
             entry.points += 1;
           }
 
-          // NRR calculation — accumulate runs/overs
+          // NRR uses regulation innings only. All-out sides are charged the
+          // full allotment; a chase that finishes early keeps the overs bowled.
+          const allottedOvers = formatById[m.formatConfigId]?.oversPerInnings ?? null;
+          const dlsApplied = m.isDlsApplied === true;
           const battingInnings = matchInns.filter((i) => i.battingTeamId === mt.teamId);
           const bowlingInnings = matchInns.filter((i) => i.bowlingTeamId === mt.teamId);
 
           for (const bi of battingInnings) {
+            const overs = oversChargedForNrr(bi, allottedOvers, dlsApplied);
+            if (overs === null) continue;
             entry.nrrStats.runsScored += bi.totalRuns;
-            entry.nrrStats.oversFaced += oversToDecimal(bi.totalOvers);
+            entry.nrrStats.oversFaced += overs;
           }
           for (const bi of bowlingInnings) {
+            const overs = oversChargedForNrr(bi, allottedOvers, dlsApplied);
+            if (overs === null) continue;
             entry.nrrStats.runsConceded += bi.totalRuns;
-            entry.nrrStats.oversBowled += oversToDecimal(bi.totalOvers);
+            entry.nrrStats.oversBowled += overs;
           }
         }
       }
