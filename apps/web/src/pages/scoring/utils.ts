@@ -63,6 +63,98 @@ export function buildDeliveryDescription(runs: number, extras: ExtrasMode, isWic
   return parts.join(' + ') || 'Delivery recorded';
 }
 
+export interface WicketDeliveryFields {
+  runs_batsman: number;
+  runs_extras: number;
+  extra_type: 'wide' | 'noball' | 'bye' | 'legbye' | null;
+  total_runs: number;
+}
+
+export type WicketDeliveryBuild =
+  | { ok: true; delivery: WicketDeliveryFields }
+  | { ok: false; reason: string };
+
+const WIDE_DISMISSALS = new Set(['stumped', 'run_out', 'obstructing', 'handled_ball']);
+const NOBALL_DISMISSALS = new Set(['run_out', 'obstructing', 'handled_ball']);
+const BYE_DISMISSALS = new Set(['run_out', 'obstructing']);
+
+/**
+ * A wicket is one delivery. The selected extra has to travel with it, or the
+ * engine counts a wide/no-ball as a legal ball and drops the extra run.
+ * Dismissals that the laws do not allow off that extra are refused.
+ */
+export function buildWicketDelivery(
+  wicketType: string,
+  extrasMode: ExtrasMode,
+  runsOnWicket = 0,
+): WicketDeliveryBuild {
+  const completedRuns = wicketType === 'run_out' ? Math.max(0, runsOnWicket) : 0;
+
+  if (extrasMode === 'penalty' || wicketType === 'timed_out' || wicketType === 'retired_hurt') {
+    if (extrasMode !== 'normal') {
+      return {
+        ok: false,
+        reason: 'Clear the extra before recording a penalty, timed out, or retired hurt',
+      };
+    }
+    return {
+      ok: true,
+      delivery: { runs_batsman: 0, runs_extras: 0, extra_type: null, total_runs: 0 },
+    };
+  }
+
+  if (extrasMode === 'wide') {
+    if (!WIDE_DISMISSALS.has(wicketType)) {
+      return { ok: false, reason: 'That dismissal cannot be scored off a wide' };
+    }
+    const runsExtras = 1 + completedRuns;
+    return {
+      ok: true,
+      delivery: { runs_batsman: 0, runs_extras: runsExtras, extra_type: 'wide', total_runs: runsExtras },
+    };
+  }
+
+  if (extrasMode === 'noball') {
+    if (!NOBALL_DISMISSALS.has(wicketType)) {
+      return { ok: false, reason: 'That dismissal cannot be scored off a no-ball' };
+    }
+    return {
+      ok: true,
+      delivery: {
+        runs_batsman: completedRuns,
+        runs_extras: 1,
+        extra_type: 'noball',
+        total_runs: completedRuns + 1,
+      },
+    };
+  }
+
+  if (extrasMode === 'bye' || extrasMode === 'legbye') {
+    if (!BYE_DISMISSALS.has(wicketType)) {
+      return { ok: false, reason: 'That dismissal cannot be scored off a bye or leg-bye' };
+    }
+    return {
+      ok: true,
+      delivery: {
+        runs_batsman: 0,
+        runs_extras: completedRuns,
+        extra_type: extrasMode,
+        total_runs: completedRuns,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    delivery: {
+      runs_batsman: completedRuns,
+      runs_extras: 0,
+      extra_type: null,
+      total_runs: completedRuns,
+    },
+  };
+}
+
 export function computeRunRate(totalRuns: number, oversStr: string) {
   const oversNum = parseFloat(String(oversStr));
   const completedOvers = Math.floor(oversNum);

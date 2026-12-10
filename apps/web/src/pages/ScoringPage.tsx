@@ -18,6 +18,7 @@ import { MatchBreakScreen } from '../components/MatchBreakScreen';
 import { SpectatorBadge } from '../components/SpectatorBadge';
 import { LivePredictionChart } from '../components/charts/LivePredictionChart';
 import { useDocumentTitle, matchDocumentTitle } from '../hooks/useDocumentTitle';
+import { buildWicketDelivery } from './scoring/utils';
 
 type ExtrasMode = 'normal' | 'wide' | 'noball' | 'bye' | 'legbye' | 'penalty';
 
@@ -528,6 +529,13 @@ export function ScoringPage() {
   const recordWicket = useCallback((wicketType: string, runsOnWicket = 0, dismissedId?: string) => {
     if (!currentInnings) return;
 
+    const built = buildWicketDelivery(wicketType, extrasMode, runsOnWicket);
+    if (!built.ok) {
+      setToastMessage(built.reason);
+      setToastVisible(true);
+      return;
+    }
+
     // For run-out, the dismissed player can be either striker or non-striker
     // For all other dismissals, it's always the striker
     const resolvedDismissedId = dismissedId
@@ -539,20 +547,15 @@ export function ScoringPage() {
       striker_id: currentStrikerId || battingXi[0] || 'unknown',
       non_striker_id: currentNonStrikerId || battingXi[1] || 'unknown',
       bowler_id: currentBowlerId || bowlingXi[0] || 'unknown',
-      runs_batsman: wicketType === 'run_out' ? runsOnWicket : 0,
-      runs_extras: 0,
-      extra_type: null,
+      runs_batsman: built.delivery.runs_batsman,
+      runs_extras: built.delivery.runs_extras,
+      extra_type: built.delivery.extra_type,
+      total_runs: built.delivery.total_runs,
       is_wicket: true,
       wicket_type: wicketType,
       dismissed_player_id: resolvedDismissedId,
       inningsId: currentInnings.id,
     };
-
-    if (wicketType === 'run_out' && runsOnWicket > 0) {
-      input.total_runs = runsOnWicket;
-    } else {
-      input.total_runs = 0;
-    }
 
     addRecentBall({ label: 'W', type: 'wicket' });
     deliveryMutation.mutate(input);
@@ -560,6 +563,7 @@ export function ScoringPage() {
     setWicketDismissalType(null);
     setWicketRunOutRuns(0);
     setRunOutDismissedId(null);
+    setExtrasMode('normal');
 
     // Trigger shake on wicket button
     setWicketShake(true);
@@ -567,7 +571,7 @@ export function ScoringPage() {
 
     setToastMessage('Wicket!');
     setToastVisible(true);
-  }, [currentInnings, deliveryMutation, addRecentBall, battingXi, bowlingXi, currentStrikerId, currentNonStrikerId, currentBowlerId]);
+  }, [currentInnings, extrasMode, deliveryMutation, addRecentBall, battingXi, bowlingXi, currentStrikerId, currentNonStrikerId, currentBowlerId]);
 
   // Wicket modal: close on Escape + focus trap
   useEffect(() => {
