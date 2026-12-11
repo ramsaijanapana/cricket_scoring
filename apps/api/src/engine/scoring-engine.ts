@@ -92,6 +92,78 @@ export function resolveStrikerRotation(
   return { newStrikerId: newStriker, newNonStrikerId: newNonStriker };
 }
 
+/** Timed out is a dismissal without a delivery. It must not consume a ball. */
+export function isTimedOutDismissal(isWicket: boolean, wicketType?: string | null): boolean {
+  return isWicket === true && wicketType === 'timed_out';
+}
+
+/** Wides, no-balls, and timed-out are not legal deliveries. */
+export function isLegalDelivery(
+  extraType: string | null | undefined,
+  isWicket = false,
+  wicketType?: string | null,
+): boolean {
+  if (isTimedOutDismissal(isWicket, wicketType)) return false;
+  return extraType !== 'wide' && extraType !== 'noball';
+}
+
+/** Balls faced by the striker. Wides and timed-out do not count; no-balls do. */
+export function countsAsBallFaced(
+  extraType: string | null | undefined,
+  isWicket = false,
+  wicketType?: string | null,
+): boolean {
+  if (isTimedOutDismissal(isWicket, wicketType)) return false;
+  return extraType !== 'wide';
+}
+
+/**
+ * The next ball is a free hit after a no-ball, and the free hit carries
+ * through a following wide, no-ball, or timed-out (no ball was bowled).
+ */
+export function deliveryIsFreeHit(previous: {
+  extraType?: string | null;
+  isFreeHit?: boolean | null;
+  isWicket?: boolean | null;
+  wicketType?: string | null;
+} | null | undefined): boolean {
+  if (!previous) return false;
+  if (previous.extraType === 'noball') return true;
+  if (previous.isFreeHit !== true) return false;
+  if (previous.extraType === 'wide' || previous.extraType === 'noball') return true;
+  return isTimedOutDismissal(previous.isWicket === true, previous.wicketType);
+}
+
+/**
+ * Innings overs after this delivery.
+ * A timed-out attached to an over that is already complete must leave the
+ * scoreboard on N.0. Treating it as just another non-legal ball would
+ * rewrite that to (N-1).ballsPerOver.
+ */
+export function nextInningsOvers(
+  overNumber: number,
+  legalBallsBefore: number,
+  isLegal: boolean,
+  ballsPerOver: number,
+): { oversCompleted: number; ballsInCurrentOver: number; newLegalBalls: number; overCompleted: boolean } {
+  const newLegalBalls = isLegal ? legalBallsBefore + 1 : legalBallsBefore;
+  if (legalBallsBefore >= ballsPerOver) {
+    return {
+      oversCompleted: overNumber + 1,
+      ballsInCurrentOver: 0,
+      newLegalBalls,
+      overCompleted: false,
+    };
+  }
+  const overCompleted = isLegal && newLegalBalls >= ballsPerOver;
+  return {
+    oversCompleted: overCompleted ? overNumber + 1 : overNumber,
+    ballsInCurrentOver: overCompleted ? 0 : newLegalBalls,
+    newLegalBalls,
+    overCompleted,
+  };
+}
+
 export function checkInningsCompletion(
   wickets: number, completedOverNumber: number | null,
   maxOvers: number | null, runs: number, target: number | null,
@@ -201,8 +273,9 @@ export class ScoringEngine {
         };
       }
 
-      // Determine legality
-      const isLegal = input.extraType !== 'wide' && input.extraType !== 'noball';
+      // Determine legality. Timed out is a dismissal with no ball bowled.
+      const timedOut = isTimedOutDismissal(input.isWicket, input.wicketType);
+      const isLegal = isLegalDelivery(input.extraType, input.isWicket, input.wicketType);
       const totalRuns = input.runsBatsman + input.runsExtras;
 
       // Free-hit detection with carryover chaining:
@@ -217,12 +290,11 @@ export class ScoringEngine {
         ),
         orderBy: [desc(delivery.overNum), desc(delivery.ballNum), desc(delivery.undoStackPos)],
       });
-      const isFreeHit = previousDelivery?.extraType === 'noball'
-        || (previousDelivery?.isFreeHit === true
-            && (previousDelivery?.extraType === 'wide' || previousDelivery?.extraType === 'noball'));
+      const isFreeHit = deliveryIsFreeHit(previousDelivery);
 
-      // During free-hit, only run-out dismissals are valid (context.md section 5.10)
-      if (isFreeHit && input.isWicket && input.wicketType !== 'run_out') {
+      // During free-hit, only run-out dismissals are valid (context.md section 5.10).
+      // Timed out is not a ball, so it is not a dismissal off the free hit.
+      if (isFreeHit && input.isWicket && input.wicketType !== 'run_out' && !timedOut) {
         throw new Error('VALIDATION_ERROR: During a free-hit, only run-out dismissals are valid');
       }
 
@@ -244,7 +316,9 @@ export class ScoringEngine {
       let currentOver = context.currentOver;
       const ballsPerOver = context.formatConfig.ballsPerOver;
 
-      if (!currentOver || currentOver.legalBalls >= ballsPerOver) {
+      // Timed out is not a ball, so keep it on the over already in progress
+      // (including one that has just been completed) instead of opening the next over.
+      if (!currentOver || (currentOver.legalBalls >= ballsPerOver && !timedOut)) {
         // Enforce: same bowler cannot bowl consecutive overs
         if (currentOver && currentOver.legalBalls >= ballsPerOver && currentOver.bowlerId === input.bowlerId) {
           throw new Error('VALIDATION_ERROR: Same bowler cannot bowl consecutive overs. Please select a different bowler.');
@@ -268,8 +342,13 @@ export class ScoringEngine {
       const activeOver = currentOver!;
 
       // Compute ball numbers
-      const newLegalBalls = isLegal ? activeOver.legalBalls + 1 : activeOver.legalBalls;
       const ballNum = activeOver.totalBalls + 1;
+      const {
+        newLegalBalls,
+        oversCompleted,
+        ballsInCurrentOver,
+        overCompleted,
+      } = nextInningsOvers(activeOver.overNumber, activeOver.legalBalls, isLegal, ballsPerOver);
       const legalBallNum = isLegal
         ? (activeOver.overNumber * ballsPerOver) + newLegalBalls
         : (activeOver.overNumber * ballsPerOver) + activeOver.legalBalls;
@@ -277,12 +356,6 @@ export class ScoringEngine {
       // Compute state snapshot AFTER this ball
       const newInningsScore = context.inningsState.totalRuns + totalRuns;
       const newInningsWickets = context.inningsState.totalWickets + (input.isWicket ? 1 : 0);
-      const oversCompleted = isLegal && newLegalBalls >= ballsPerOver
-        ? activeOver.overNumber + 1
-        : activeOver.overNumber;
-      const ballsInCurrentOver = isLegal && newLegalBalls >= ballsPerOver
-        ? 0
-        : newLegalBalls;
       const inningsOversStr = `${oversCompleted}.${ballsInCurrentOver}`;
       const totalBallsBowled = oversCompleted * ballsPerOver + ballsInCurrentOver;
       const currentRunRate = totalBallsBowled > 0 ? (newInningsScore / totalBallsBowled) * ballsPerOver : 0;
@@ -356,7 +429,7 @@ export class ScoringEngine {
         legalBalls: newLegalBalls,
         totalBalls: activeOver.totalBalls + 1,
         runsConceded: sql`${over.runsConceded} + ${totalRuns}`,
-        wicketsTaken: input.isWicket ? sql`${over.wicketsTaken} + 1` : over.wicketsTaken,
+        wicketsTaken: input.isWicket && !timedOut ? sql`${over.wicketsTaken} + 1` : over.wicketsTaken,
       }).where(eq(over.id, activeOver.id));
 
       // Update innings totals
@@ -380,7 +453,6 @@ export class ScoringEngine {
 
       // Check completion conditions
       // Super overs are limited to 1 over and end at 2 wickets (only 2 batsmen)
-      const overCompleted = isLegal && newLegalBalls >= ballsPerOver;
       const effectiveMaxOvers = context.inningsState.isSuperOver
         ? 1
         : context.formatConfig.oversPerInnings;
@@ -536,9 +608,12 @@ export class ScoringEngine {
       });
 
       // Derived values from the undone delivery
-      const isLegal = lastDelivery.extraType !== 'wide' && lastDelivery.extraType !== 'noball';
+      const timedOut = isTimedOutDismissal(lastDelivery.isWicket, lastDelivery.wicketType);
+      const isLegal = isLegalDelivery(lastDelivery.extraType, lastDelivery.isWicket, lastDelivery.wicketType);
       const totalRuns = lastDelivery.totalRuns;
-      const ballsFacedDecrement = lastDelivery.extraType === 'wide' ? 0 : 1;
+      const ballsFacedDecrement = countsAsBallFaced(
+        lastDelivery.extraType, lastDelivery.isWicket, lastDelivery.wicketType,
+      ) ? 1 : 0;
       const isBowlerWicket = lastDelivery.isWicket && this.isBowlerWicket(lastDelivery.wicketType);
 
       // ── 1. Revert innings totals ──────────────────────────────────────────
@@ -586,7 +661,7 @@ export class ScoringEngine {
           fours: lastDelivery.runsBatsman === 4 ? batCard.fours - 1 : batCard.fours,
           sixes: lastDelivery.runsBatsman === 6 ? batCard.sixes - 1 : batCard.sixes,
           strikeRate: newBalls > 0 ? ((newRuns / newBalls) * 100).toFixed(2) : '0',
-          dots: lastDelivery.runsBatsman === 0 && lastDelivery.extraType !== 'wide'
+          dots: lastDelivery.runsBatsman === 0 && ballsFacedDecrement > 0
             ? batCard.dots - 1 : batCard.dots,
           singles: lastDelivery.runsBatsman === 1 ? batCard.singles - 1 : batCard.singles,
           doubles: lastDelivery.runsBatsman === 2 ? batCard.doubles - 1 : batCard.doubles,
@@ -702,7 +777,9 @@ export class ScoringEngine {
 
         if (endedPartnership) {
           // Reopen and decrement runs/balls
-          const ballsDecrement = lastDelivery.extraType === 'wide' ? 0 : 1;
+          const ballsDecrement = countsAsBallFaced(
+            lastDelivery.extraType, lastDelivery.isWicket, lastDelivery.wicketType,
+          ) ? 1 : 0;
           await tx.update(partnership).set({
             isActive: true,
             endedAtRuns: null,
@@ -726,7 +803,9 @@ export class ScoringEngine {
         });
 
         if (activePartnership) {
-          const ballsDecrement = lastDelivery.extraType === 'wide' ? 0 : 1;
+          const ballsDecrement = countsAsBallFaced(
+            lastDelivery.extraType, lastDelivery.isWicket, lastDelivery.wicketType,
+          ) ? 1 : 0;
           await tx.update(partnership).set({
             runs: activePartnership.runs - totalRuns,
             balls: activePartnership.balls - ballsDecrement,
@@ -757,7 +836,7 @@ export class ScoringEngine {
             legalBalls: newLegalBalls,
             totalBalls: newTotalBalls,
             runsConceded: sql`${over.runsConceded} - ${totalRuns}`,
-            wicketsTaken: lastDelivery.isWicket ? sql`${over.wicketsTaken} - 1` : over.wicketsTaken,
+            wicketsTaken: lastDelivery.isWicket && !timedOut ? sql`${over.wicketsTaken} - 1` : over.wicketsTaken,
             maidens: revertMaiden ? false : overRecord.maidens,
           }).where(eq(over.id, overRecord.id));
 
@@ -896,7 +975,7 @@ export class ScoringEngine {
   }
 
   private async updateBattingScorecard(input: DeliveryInput, inningsId: string, isLegal: boolean, tx: TxOrDb = db) {
-    const ballsFacedIncrement = input.extraType === 'wide' ? 0 : 1;
+    const ballsFacedIncrement = countsAsBallFaced(input.extraType, input.isWicket, input.wicketType) ? 1 : 0;
 
     const existing = await tx.query.battingScorecard.findFirst({
       where: and(
@@ -914,7 +993,7 @@ export class ScoringEngine {
         fours: input.runsBatsman === 4 ? existing.fours + 1 : existing.fours,
         sixes: input.runsBatsman === 6 ? existing.sixes + 1 : existing.sixes,
         strikeRate: newBalls > 0 ? ((newRuns / newBalls) * 100).toFixed(2) : '0',
-        dots: input.runsBatsman === 0 && input.extraType !== 'wide' ? existing.dots + 1 : existing.dots,
+        dots: input.runsBatsman === 0 && ballsFacedIncrement > 0 ? existing.dots + 1 : existing.dots,
         singles: input.runsBatsman === 1 ? existing.singles + 1 : existing.singles,
         doubles: input.runsBatsman === 2 ? existing.doubles + 1 : existing.doubles,
         triples: input.runsBatsman === 3 ? existing.triples + 1 : existing.triples,
@@ -941,7 +1020,7 @@ export class ScoringEngine {
         fours: input.runsBatsman === 4 ? 1 : 0,
         sixes: input.runsBatsman === 6 ? 1 : 0,
         strikeRate: ballsFacedIncrement > 0 ? ((input.runsBatsman / ballsFacedIncrement) * 100).toFixed(2) : '0',
-        dots: input.runsBatsman === 0 && input.extraType !== 'wide' ? 1 : 0,
+        dots: input.runsBatsman === 0 && ballsFacedIncrement > 0 ? 1 : 0,
         singles: input.runsBatsman === 1 ? 1 : 0,
         doubles: input.runsBatsman === 2 ? 1 : 0,
         triples: input.runsBatsman === 3 ? 1 : 0,
@@ -1153,7 +1232,7 @@ export class ScoringEngine {
     }
 
     // Update runs and balls
-    const ballsIncrement = input.extraType === 'wide' ? 0 : 1;
+    const ballsIncrement = countsAsBallFaced(input.extraType, input.isWicket, input.wicketType) ? 1 : 0;
     await tx.update(partnership).set({
       runs: active.runs + totalRuns,
       balls: active.balls + ballsIncrement,

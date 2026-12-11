@@ -3,6 +3,10 @@ import {
   resolveStrikerRotation,
   checkInningsCompletion,
   scoringEngine,
+  isLegalDelivery,
+  countsAsBallFaced,
+  nextInningsOvers,
+  deliveryIsFreeHit,
 } from './scoring-engine';
 
 /**
@@ -23,10 +27,6 @@ import {
  * - All-out at 10 wickets
  * - Target chase: innings complete when target reached
  */
-
-function isLegalDelivery(extraType: string | null): boolean {
-  return extraType !== 'wide' && extraType !== 'noball';
-}
 
 function computeRunRate(totalRuns: number, completedOvers: number, ballsInCurrentOver: number, ballsPerOver: number): number {
   const totalBalls = completedOvers * ballsPerOver + ballsInCurrentOver;
@@ -59,6 +59,60 @@ describe('ScoringEngine — Legal Delivery Classification', () => {
 
   it('leg-bye is legal', () => {
     expect(isLegalDelivery('legbye')).toBe(true);
+  });
+
+  it('timed out is not a legal ball and does not count as a ball faced', () => {
+    expect(isLegalDelivery(null, true, 'timed_out')).toBe(false);
+    expect(countsAsBallFaced(null, true, 'timed_out')).toBe(false);
+  });
+
+  it('a legal ball is still legal, and a wide is still not faced', () => {
+    expect(isLegalDelivery(null, true, 'bowled')).toBe(true);
+    expect(countsAsBallFaced('wide', false, null)).toBe(false);
+    expect(countsAsBallFaced('noball', false, null)).toBe(true);
+  });
+});
+
+describe('ScoringEngine — timed out does not move the over', () => {
+  it('keeps a partial over on the same ball count', () => {
+    // 4.2 (over index 4, 2 legal balls) plus a timed-out must stay 4.2
+    const snapshot = nextInningsOvers(4, 2, false, 6);
+    expect(snapshot.newLegalBalls).toBe(2);
+    expect(snapshot.oversCompleted).toBe(4);
+    expect(snapshot.ballsInCurrentOver).toBe(2);
+    expect(snapshot.overCompleted).toBe(false);
+    expect(`${snapshot.oversCompleted}.${snapshot.ballsInCurrentOver}`).toBe('4.2');
+  });
+
+  it('does not rewrite a completed over from N.0 back to the previous ball', () => {
+    // Over index 5 has already reached 6 legal balls, shown as 6.0.
+    // Timed out is recorded on that over and must not display 5.6.
+    const snapshot = nextInningsOvers(5, 6, false, 6);
+    expect(snapshot.newLegalBalls).toBe(6);
+    expect(snapshot.overCompleted).toBe(false);
+    expect(`${snapshot.oversCompleted}.${snapshot.ballsInCurrentOver}`).toBe('6.0');
+  });
+
+  it('still completes an over on the sixth legal ball', () => {
+    const snapshot = nextInningsOvers(5, 5, true, 6);
+    expect(snapshot.overCompleted).toBe(true);
+    expect(`${snapshot.oversCompleted}.${snapshot.ballsInCurrentOver}`).toBe('6.0');
+  });
+
+  it('keeps the free hit pending when a batter times out before it is bowled', () => {
+    expect(deliveryIsFreeHit({ extraType: 'noball', isFreeHit: false })).toBe(true);
+    expect(deliveryIsFreeHit({
+      extraType: null,
+      isFreeHit: true,
+      isWicket: true,
+      wicketType: 'timed_out',
+    })).toBe(true);
+    expect(deliveryIsFreeHit({
+      extraType: null,
+      isFreeHit: true,
+      isWicket: true,
+      wicketType: 'bowled',
+    })).toBe(false);
   });
 });
 
