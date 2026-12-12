@@ -41,11 +41,15 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
       shotType: validated.shot_type,
     };
 
-    // Guard: reject deliveries if innings is already completed
-    const liveInnings = await db.query.innings.findFirst({
-      where: and(eq(innings.matchId, req.params.id), eq(innings.status, 'in_progress')),
+    // Guard the innings named in the request. Another innings being live
+    // must not allow a ball into one that has already finished.
+    const targetInnings = await db.query.innings.findFirst({
+      where: and(
+        eq(innings.matchId, req.params.id),
+        eq(innings.inningsNumber, validated.innings_num),
+      ),
     });
-    if (!liveInnings) {
+    if (!targetInnings || targetInnings.status !== 'in_progress') {
       return reply.status(400).send({
         error: { code: 'INNINGS_COMPLETED', message: 'No active innings — innings is already completed or not started' },
       });
@@ -60,9 +64,6 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
       const currentPos = latestDelivery?.undoStackPos ?? 0;
 
       if (currentPos !== req.body.expected_stack_pos) {
-        const liveInnings = await db.query.innings.findFirst({
-          where: and(eq(innings.matchId, req.params.id), eq(innings.status, 'in_progress')),
-        });
         return reply.status(409).send({
           error: {
             code: 'SYNC_CONFLICT',
@@ -71,10 +72,10 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
               conflict_type: 'stack_position_mismatch',
               server_state: {
                 current_undo_stack_pos: currentPos,
-                innings_status: liveInnings?.status ?? 'unknown',
-                innings_score: liveInnings?.totalRuns ?? 0,
-                innings_wickets: liveInnings?.totalWickets ?? 0,
-                innings_overs: liveInnings?.totalOvers ?? '0.0',
+                innings_status: targetInnings.status,
+                innings_score: targetInnings.totalRuns ?? 0,
+                innings_wickets: targetInnings.totalWickets ?? 0,
+                innings_overs: targetInnings.totalOvers ?? '0.0',
                 last_delivery_id: latestDelivery?.id ?? null,
               },
             },
@@ -110,7 +111,7 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
     }
 
     // Capture pre-delivery innings score for milestone threshold detection
-    const preDeliveryInningsScore = liveInnings.totalRuns ?? 0;
+    const preDeliveryInningsScore = targetInnings.totalRuns ?? 0;
 
     let result;
     try {
@@ -128,8 +129,8 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
     orchestrateDeliveryRecorded(req.params.id, result, {
       inningsNum: input.inningsNum,
       preInningsScore: preDeliveryInningsScore,
-      targetScore: liveInnings.targetScore,
-      preDeliveryTotalWickets: liveInnings.totalWickets ?? 0,
+      targetScore: targetInnings.targetScore,
+      preDeliveryTotalWickets: targetInnings.totalWickets ?? 0,
     });
 
     return reply.status(201).send({
