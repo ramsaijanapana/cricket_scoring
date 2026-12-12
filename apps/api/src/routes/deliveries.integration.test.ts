@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import Fastify from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { env } from '../config';
@@ -29,6 +29,7 @@ vi.mock('../services/scoring-orchestrator', () => ({
   orchestrateDeliveryUndone: vi.fn(),
 }));
 
+import { db } from '../db/index';
 import { scoringEngine } from '../engine/scoring-engine';
 import { orchestrateDeliveryRecorded } from '../services/scoring-orchestrator';
 import { deliveryRoutes } from './deliveries';
@@ -76,6 +77,25 @@ describe('POST /api/v1/matches/:id/deliveries', () => {
 
   function signToken(roles: string[]) {
     return app.jwt.sign({ sub: 'user-123', roles });
+  }
+
+  beforeEach(() => {
+    vi.mocked(db.query.innings.findFirst).mockReset();
+    vi.mocked(db.query.delivery.findFirst).mockReset();
+    vi.mocked(scoringEngine.recordDelivery).mockReset();
+    vi.mocked(orchestrateDeliveryRecorded).mockReset();
+  });
+
+  function inningsRow(status: string, inningsNumber = 1) {
+    return {
+      id: '55555555-5555-4555-8555-555555555555',
+      status,
+      inningsNumber,
+      totalRuns: 120,
+      totalWickets: 8,
+      totalOvers: '16.2',
+      targetScore: null,
+    };
   }
 
   it('returns 401 without authentication', async () => {
@@ -128,5 +148,65 @@ describe('POST /api/v1/matches/:id/deliveries', () => {
     expect(body.error.details.non_striker_id).toBeDefined();
     expect(scoringEngine.recordDelivery).not.toHaveBeenCalled();
     expect(orchestrateDeliveryRecorded).not.toHaveBeenCalled();
+  });
+
+  it('rejects a ball sent to an innings that is not in progress', async () => {
+    // A chase can be live while a queued ball still names the finished innings.
+    // That ball must not change the completed total.
+    vi.mocked(db.query.innings.findFirst).mockResolvedValue(inningsRow('completed') as any);
+
+    const token = signToken(['scorer']);
+    const res = await app.inject({
+      method: 'POST',
+      url: POST_URL,
+      headers: { authorization: `Bearer ${token}` },
+      payload: validDeliveryBody,
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toEqual({
+      error: {
+        code: 'INNINGS_COMPLETED',
+        message: 'No active innings — innings is already completed or not started',
+      },
+    });
+    expect(scoringEngine.recordDelivery).not.toHaveBeenCalled();
+    expect(orchestrateDeliveryRecorded).not.toHaveBeenCalled();
+  });
+
+  it('records a ball when the named innings is in progress', async () => {
+    vi.mocked(db.query.innings.findFirst).mockResolvedValue(inningsRow('in_progress') as any);
+    vi.mocked(scoringEngine.recordDelivery).mockResolvedValue({
+      delivery: { id: 'del-1', extraType: null },
+      commentary: null,
+      overCompleted: false,
+      inningsCompleted: false,
+      matchCompleted: false,
+      newStrikerId: validDeliveryBody.striker_id,
+      newNonStrikerId: validDeliveryBody.non_striker_id,
+      scorecardSnapshot: {
+        innings_score: 121,
+        innings_wickets: 8,
+        innings_overs: '16.3',
+        run_rate: 7.4,
+        powerplay: null,
+      },
+      dlsParScore: null,
+    } as any);
+
+    const token = signToken(['scorer']);
+    const res = await app.inject({
+      method: 'POST',
+      url: POST_URL,
+      headers: { authorization: `Bearer ${token}` },
+      payload: validDeliveryBody,
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(scoringEngine.recordDelivery).toHaveBeenCalledOnce();
+    expect(scoringEngine.recordDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({ matchId: MATCH_ID, inningsNum: 1, runsBatsman: 1 }),
+      undefined,
+    );
   });
 });

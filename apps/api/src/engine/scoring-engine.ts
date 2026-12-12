@@ -39,6 +39,7 @@ export interface ScoringContext {
     totalExtras: number;
     targetScore: number | null;
     isSuperOver: boolean;
+    status: string;
   };
   /** Whether DLS has been applied to this match */
   isDlsApplied: boolean;
@@ -123,6 +124,12 @@ export class ScoringEngine {
   async recordDelivery(input: DeliveryInput, clientId?: string): Promise<ScoringResult> {
     return db.transaction(async (tx) => {
       const context = await this.getContext(input.matchId, input.inningsNum, tx);
+
+      // A later innings being live must not let a stale or replayed ball
+      // rewrite an innings that has already finished.
+      if (context.inningsState.status !== 'in_progress') {
+        throw new Error('VALIDATION_ERROR: No active innings — innings is already completed or not started');
+      }
 
       // Dead ball: record for audit trail but don't count anything
       if (input.isDeadBall) {
@@ -889,6 +896,7 @@ export class ScoringEngine {
         totalExtras: inningsData.totalExtras,
         targetScore: inningsData.targetScore,
         isSuperOver: inningsData.isSuperOver,
+        status: inningsData.status,
       },
       isDlsApplied: matchData.isDlsApplied ?? false,
       undoStackPos: latestDelivery?.undoStackPos ?? 0,
