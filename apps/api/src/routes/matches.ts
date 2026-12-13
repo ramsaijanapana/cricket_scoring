@@ -10,6 +10,11 @@ import { validateBody, createMatchSchema } from '../middleware/validation';
 import { parsePagination, paginatedResponse } from '../middleware/pagination';
 import { cacheGet, cacheSet, invalidateMatchCache } from '../services/cache';
 import { dlsEngine, type DLSInterruption } from '../engine/dls-engine';
+import {
+  countSuperOverScoringShots,
+  resolveSuperOverTieBreak,
+  tiedSuperOverPair,
+} from '../engine/super-over-tiebreak';
 
 // Valid match status transitions
 const VALID_STATUS_TRANSITIONS: Record<string, string[]> = {
@@ -731,54 +736,54 @@ export const matchRoutes: FastifyPluginAsync = async (app) => {
       orderBy: (i, { asc }) => [asc(i.inningsNumber)],
     });
 
-    // Check if there's a completed super-over pair that's tied — compare boundary count
     const completedSuperOvers = existingInnings.filter(i => i.isSuperOver && i.status === 'completed');
-    if (completedSuperOvers.length >= 2 && completedSuperOvers.length % 2 === 0) {
-      const lastPair = completedSuperOvers.slice(-2);
-      if (lastPair[0].totalRuns === lastPair[1].totalRuns) {
-        // Tied super over — check boundary count from regular innings
-        const regularInnings = existingInnings.filter(i => !i.isSuperOver);
-        if (regularInnings.length >= 2) {
-          const countBoundaries = async (inningsId: string) => {
-            const deliveries = await db.query.delivery.findMany({
-              where: and(eq(delivery.inningsId, inningsId), eq(delivery.isOverridden, false)),
-            });
-            return deliveries.reduce((count, d) => count + (d.runsBatsman === 4 || d.runsBatsman === 6 ? 1 : 0), 0);
-          };
 
-          const [boundaries1, boundaries2] = await Promise.all([
-            countBoundaries(regularInnings[0].id),
-            countBoundaries(regularInnings[1].id),
-          ]);
+    // A level super over is settled from that super over: boundaries, then sixes.
+    const tiedPair = tiedSuperOverPair(existingInnings);
+    if (tiedPair) {
+      const [firstSuperOver, secondSuperOver] = tiedPair;
+      const loadShots = async (inningsId: string) => {
+        const deliveries = await db.query.delivery.findMany({
+          where: and(eq(delivery.inningsId, inningsId), eq(delivery.isOverridden, false)),
+        });
+        return countSuperOverScoringShots(deliveries);
+      };
 
-          // If boundary counts differ, declare winner
-          if (boundaries1 !== boundaries2) {
-            const winnerId = boundaries1 > boundaries2
-              ? regularInnings[0].battingTeamId
-              : regularInnings[1].battingTeamId;
+      const [firstShots, secondShots] = await Promise.all([
+        loadShots(firstSuperOver.id),
+        loadShots(secondSuperOver.id),
+      ]);
+      const decision = resolveSuperOverTieBreak(
+        { battingTeamId: firstSuperOver.battingTeamId, ...firstShots },
+        { battingTeamId: secondSuperOver.battingTeamId, ...secondShots },
+      );
 
-            await db.update(match).set({
-              status: 'completed',
-              winnerTeamId: winnerId,
-              resultSummary: `Won by boundary count (${Math.max(boundaries1, boundaries2)}-${Math.min(boundaries1, boundaries2)})`,
-              updatedAt: new Date(),
-            }).where(eq(match.id, req.params.id));
+      if (decision) {
+        const high = Math.max(decision.firstCount, decision.secondCount);
+        const low = Math.min(decision.firstCount, decision.secondCount);
+        const byLabel = decision.reason === 'boundaries' ? 'boundary count' : 'sixes';
 
-            broadcast.status(req.params.id, {
-              status: 'completed',
-              reason: 'Match decided by boundary count after tied super over',
-            });
+        await db.update(match).set({
+          status: 'completed',
+          winnerTeamId: decision.winnerId,
+          resultSummary: `Won by super over ${byLabel} (${high}-${low})`,
+          updatedAt: new Date(),
+        }).where(eq(match.id, req.params.id));
 
-            return reply.status(200).send({
-              matchCompleted: true,
-              winnerId,
-              reason: 'boundary_count',
-              boundaries: { team1: boundaries1, team2: boundaries2 },
-            });
-          }
-          // Boundary counts also tied — allow another super over (fall through)
-        }
+        broadcast.status(req.params.id, {
+          status: 'completed',
+          reason: `Match decided by super over ${byLabel}`,
+        });
+
+        return reply.status(200).send({
+          matchCompleted: true,
+          winnerId: decision.winnerId,
+          reason: decision.reason === 'boundaries' ? 'boundary_count' : 'sixes',
+          boundaries: { team1: firstShots.boundaries, team2: secondShots.boundaries },
+          sixes: { team1: firstShots.sixes, team2: secondShots.sixes },
+        });
       }
+      // Boundaries and sixes also level — another super over (fall through)
     }
 
     // Create super over innings with isSuperOver: true (1 over enforced by scoring engine)
