@@ -1,7 +1,7 @@
 import { FastifyPluginAsync } from 'fastify';
 import * as argon2 from 'argon2';
 import Redis from 'ioredis';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index';
 import { appUser } from '../db/schema/index';
@@ -23,6 +23,11 @@ function buildJwtPayload(user: { id: string; email: string; role: string }) {
     roles: [user.role],
     permissions: [],
   };
+}
+
+/** Opaque id for a refresh session. The refresh token itself must not leave Redis. */
+function sessionHandle(refreshToken: string): string {
+  return createHash('sha256').update(refreshToken).digest('hex');
 }
 
 export const authRoutes: FastifyPluginAsync = async (app) => {
@@ -372,12 +377,15 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
 
       const tokens = await redis.smembers(`sessions:${userId}`);
 
-      // Filter out expired tokens (token exists in set but refresh key is gone)
+      // Filter out expired tokens (token exists in set but refresh key is gone).
+      // Return a hash of the refresh token. The token is a 7-day credential;
+      // handing it to whoever holds the 1-hour access token lets them keep
+      // every signed-in device after that access token expires.
       const sessions: { tokenId: string; active: boolean }[] = [];
       for (const token of tokens) {
         const exists = await redis.exists(`refresh:${token}`);
         if (exists) {
-          sessions.push({ tokenId: token, active: true });
+          sessions.push({ tokenId: sessionHandle(token), active: true });
         } else {
           // Clean up stale entry
           await redis.srem(`sessions:${userId}`, token);
@@ -397,15 +405,15 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       const userId = decoded.sub;
       const { tokenId } = request.params as { tokenId: string };
 
-      // Verify the token belongs to this user
-      const isMember = await redis.sismember(`sessions:${userId}`, tokenId);
-      if (!isMember) {
+      const tokens = await redis.smembers(`sessions:${userId}`);
+      const refreshToken = tokens.find((token) => sessionHandle(token) === tokenId);
+      if (!refreshToken) {
         return reply.status(404).send({ error: 'Session not found' });
       }
 
       // Revoke the refresh token and remove from sessions set
-      await redis.del(`refresh:${tokenId}`);
-      await redis.srem(`sessions:${userId}`, tokenId);
+      await redis.del(`refresh:${refreshToken}`);
+      await redis.srem(`sessions:${userId}`, refreshToken);
 
       return reply.send({ message: 'Session revoked' });
     } catch (err) {
