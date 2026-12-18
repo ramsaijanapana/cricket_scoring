@@ -35,6 +35,8 @@ const redisMocks = vi.hoisted(() => {
       sets.get(key)!.add(member);
       return 1;
     }),
+    smembers: vi.fn(async (key: string) => Array.from(sets.get(key) ?? [])),
+    exists: vi.fn(async (key: string) => (store.has(key) ? 1 : 0)),
     reset() {
       store.clear();
       sets.clear();
@@ -43,6 +45,8 @@ const redisMocks = vi.hoisted(() => {
       this.del.mockClear();
       this.srem.mockClear();
       this.sadd.mockClear();
+      this.smembers.mockClear();
+      this.exists.mockClear();
     },
   };
 });
@@ -54,6 +58,8 @@ vi.mock('ioredis', () => ({
     del = redisMocks.del;
     srem = redisMocks.srem;
     sadd = redisMocks.sadd;
+    smembers = redisMocks.smembers;
+    exists = redisMocks.exists;
   },
 }));
 
@@ -153,5 +159,96 @@ describe('POST /api/v1/auth/refresh', () => {
     });
 
     expect(retry.statusCode).toBe(401);
+  });
+});
+
+describe('auth sessions', () => {
+  let app: ReturnType<typeof Fastify>;
+
+  beforeAll(async () => {
+    app = Fastify();
+    await app.register(fastifyJwt, { secret: 'test-secret' });
+    await app.register(authRoutes, { prefix: '/api/v1/auth' });
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(() => {
+    redisMocks.reset();
+  });
+
+  it('lists session handles and does not reveal refresh tokens', async () => {
+    const phone = 'phone-refresh-token-secret';
+    const laptop = 'laptop-refresh-token-secret';
+    redisMocks.store.set(`refresh:${phone}`, JSON.stringify(userData));
+    redisMocks.store.set(`refresh:${laptop}`, JSON.stringify(userData));
+    redisMocks.sets.set(`sessions:${userData.userId}`, new Set([phone, laptop]));
+
+    const access = app.jwt.sign({
+      sub: userData.userId,
+      email: userData.email,
+      roles: ['spectator'],
+    });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/sessions',
+      headers: { authorization: `Bearer ${access}` },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).not.toContain(phone);
+    expect(res.body).not.toContain(laptop);
+    const body = JSON.parse(res.body);
+    expect(body.sessions).toHaveLength(2);
+    expect(body.sessions.every((session: { tokenId: string; active: boolean }) =>
+      session.active === true && /^[a-f0-9]{64}$/.test(session.tokenId),
+    )).toBe(true);
+
+    const revoke = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/auth/sessions/${body.sessions[0].tokenId}`,
+      headers: { authorization: `Bearer ${access}` },
+    });
+    expect(revoke.statusCode).toBe(200);
+
+    const remaining = [phone, laptop].filter((token) => redisMocks.store.has(`refresh:${token}`));
+    expect(remaining).toHaveLength(1);
+
+    const stillValid = await app.inject({
+      method: 'POST',
+      url: REFRESH_URL,
+      payload: { refresh_token: remaining[0] },
+    });
+    expect(stillValid.statusCode).toBe(200);
+
+    const revoked = remaining[0] === phone ? laptop : phone;
+    const denied = await app.inject({
+      method: 'POST',
+      url: REFRESH_URL,
+      payload: { refresh_token: revoked },
+    });
+    expect(denied.statusCode).toBe(401);
+  });
+
+  it('returns 401 when listing sessions without a bearer token', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/v1/auth/sessions' });
+
+    expect(res.statusCode).toBe(401);
+    expect(JSON.parse(res.body)).toEqual({ error: 'Authentication required' });
+  });
+
+  it('returns 404 when revoking an unknown session handle', async () => {
+    const access = app.jwt.sign({ sub: userData.userId });
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/v1/auth/sessions/deadbeef',
+      headers: { authorization: `Bearer ${access}` },
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(JSON.parse(res.body)).toEqual({ error: 'Session not found' });
   });
 });
