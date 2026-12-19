@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { db } from '../db/index';
 import { delivery, innings } from '../db/schema/index';
-import { scoringEngine } from '../engine/scoring-engine';
+import { resolveStrikerRotation, scoringEngine } from '../engine/scoring-engine';
 import { eq, and, desc } from 'drizzle-orm';
 import type { DeliveryInput } from '@cricket/shared';
 import { requireAuth, requireRole } from '../middleware/auth';
@@ -40,6 +40,51 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
       fielderIds: validated.fielder_id ? [validated.fielder_id] : [],
       shotType: validated.shot_type,
     };
+
+    // Idempotency must run before innings/stack guards. A retry of a ball that
+    // already landed — including the ball that ended the innings — has to
+    // return the stored delivery instead of 400/409.
+    if (req.body.client_id) {
+      const existingDelivery = await db.query.delivery.findFirst({
+        where: eq(delivery.clientId, req.body.client_id),
+      });
+      if (existingDelivery) {
+        const isLegal = existingDelivery.extraType !== 'wide' && existingDelivery.extraType !== 'noball';
+        const overCompleted = !existingDelivery.isDeadBall
+          && isLegal
+          && existingDelivery.inningsOvers.endsWith('.0')
+          && existingDelivery.inningsOvers !== '0.0';
+        const crease = existingDelivery.isDeadBall
+          ? { newStrikerId: existingDelivery.strikerId, newNonStrikerId: existingDelivery.nonStrikerId }
+          : resolveStrikerRotation(
+            existingDelivery.strikerId,
+            existingDelivery.nonStrikerId,
+            existingDelivery.runsBatsman,
+            existingDelivery.extraType === 'wide',
+            isLegal,
+            overCompleted,
+            existingDelivery.isWicket,
+            existingDelivery.dismissedId,
+          );
+
+        return reply.status(200).send({
+          delivery: existingDelivery,
+          commentary: null,
+          overCompleted,
+          inningsCompleted: false,
+          matchCompleted: false,
+          newStrikerId: crease.newStrikerId,
+          newNonStrikerId: crease.newNonStrikerId,
+          scorecardSnapshot: {
+            innings_score: existingDelivery.inningsScore,
+            innings_wickets: existingDelivery.inningsWickets,
+            innings_overs: existingDelivery.inningsOvers,
+            run_rate: parseFloat(existingDelivery.runRate),
+          },
+          idempotent: true,
+        });
+      }
+    }
 
     // Guard: reject deliveries if innings is already completed
     const liveInnings = await db.query.innings.findFirst({
@@ -80,31 +125,6 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
             },
           },
           status: 409,
-        });
-      }
-    }
-
-    // Idempotency check: if client_id already exists, return the existing delivery
-    if (req.body.client_id) {
-      const existingDelivery = await db.query.delivery.findFirst({
-        where: eq(delivery.clientId, req.body.client_id),
-      });
-      if (existingDelivery) {
-        return reply.status(200).send({
-          delivery: existingDelivery,
-          commentary: null,
-          overCompleted: false,
-          inningsCompleted: false,
-          matchCompleted: false,
-          newStrikerId: existingDelivery.strikerId,
-          newNonStrikerId: existingDelivery.nonStrikerId,
-          scorecardSnapshot: {
-            innings_score: existingDelivery.inningsScore,
-            innings_wickets: existingDelivery.inningsWickets,
-            innings_overs: existingDelivery.inningsOvers,
-            run_rate: parseFloat(existingDelivery.runRate),
-          },
-          idempotent: true,
         });
       }
     }

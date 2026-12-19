@@ -201,6 +201,7 @@ export function ScoringPage() {
     setPendingBowlerChange(false);
   }, [pendingBowlerChange, lastOverBowlerId]);
 
+  const undoStackPosRef = useRef(0);
   const wicketModalRef = useRef<HTMLDivElement>(null);
   const firstFocusableRef = useRef<HTMLButtonElement>(null);
   const newBatsmanModalRef = useRef<HTMLDivElement>(null);
@@ -212,6 +213,23 @@ export function ScoringPage() {
     queryFn: () => api.getMatch(matchId!),
     enabled: !!matchId,
   });
+
+  const refreshUndoStackPos = useCallback(async () => {
+    if (!matchId) return 0;
+    try {
+      const deliveries = await api.getDeliveries(matchId);
+      const latest = deliveries[0];
+      const pos = latest?.undoStackPos ?? 0;
+      undoStackPosRef.current = pos;
+      return pos;
+    } catch {
+      return undoStackPosRef.current;
+    }
+  }, [matchId]);
+
+  useEffect(() => {
+    void refreshUndoStackPos();
+  }, [refreshUndoStackPos, matchData?.innings]);
 
   useDocumentTitle(matchDocumentTitle(matchData?.teams, 'Scoring'));
 
@@ -265,6 +283,7 @@ export function ScoringPage() {
     mutationFn: async (input: any) => {
       if (!isOnline) {
         await offlineStore.queueDelivery(matchId!, input);
+        undoStackPosRef.current += 1;
         setSyncStatus('pending', (useScoringStore.getState().pendingCount) + 1);
         return { offline: true };
       }
@@ -272,6 +291,9 @@ export function ScoringPage() {
     },
     onSuccess: (result: any) => {
       if (!('offline' in result)) {
+        if (typeof result.delivery?.undoStackPos === 'number') {
+          undoStackPosRef.current = result.delivery.undoStackPos;
+        }
         queryClient.invalidateQueries({ queryKey: ['match', matchId] });
 
         // Capture commentary from delivery response for the editor
@@ -327,11 +349,12 @@ export function ScoringPage() {
       setExtrasMode('normal');
     },
     onError: (error) => {
+      void refreshUndoStackPos();
+      queryClient.invalidateQueries({ queryKey: ['match', matchId] });
       if (error instanceof ApiError && error.status === 409) {
         // Sync conflict: another scorer updated the match state
         setToastMessage('Score was updated by another scorer. Refreshing...');
         setToastVisible(true);
-        queryClient.invalidateQueries({ queryKey: ['match', matchId] });
         return;
       }
       setToastMessage(`Error: ${(error as Error).message}`);
@@ -343,6 +366,7 @@ export function ScoringPage() {
   const undoMutation = useMutation({
     mutationFn: () => api.undoLastBall(matchId!, currentInnings?.id ?? ''),
     onSuccess: () => {
+      void refreshUndoStackPos();
       queryClient.invalidateQueries({ queryKey: ['match', matchId] });
       setToastVisible(false);
     },
@@ -489,6 +513,7 @@ export function ScoringPage() {
 
     const input: any = {
       client_id: crypto.randomUUID(),
+      expected_stack_pos: undoStackPosRef.current,
       innings_num: currentInnings.inningsNumber,
       striker_id: currentStrikerId || battingXi[0] || 'unknown',
       non_striker_id: currentNonStrikerId || battingXi[1] || 'unknown',
@@ -535,6 +560,7 @@ export function ScoringPage() {
 
     const input: any = {
       client_id: crypto.randomUUID(),
+      expected_stack_pos: undoStackPosRef.current,
       innings_num: currentInnings.inningsNumber,
       striker_id: currentStrikerId || battingXi[0] || 'unknown',
       non_striker_id: currentNonStrikerId || battingXi[1] || 'unknown',
