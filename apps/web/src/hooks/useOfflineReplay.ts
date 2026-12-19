@@ -18,10 +18,21 @@ export async function replayPendingDeliveries(
 
   setSyncStatus('pending', matchPending.length);
   let syncedCount = 0;
+  let expectedStackPos = 0;
+  try {
+    const existing = await api.getDeliveries(matchId);
+    expectedStackPos = existing[0]?.undoStackPos ?? 0;
+  } catch {
+    expectedStackPos = matchPending[0]?.payload?.expected_stack_pos ?? 0;
+  }
 
   for (const entry of matchPending) {
     try {
-      await api.recordDelivery(matchId, entry.payload);
+      const result = await api.recordDelivery(matchId, {
+        ...entry.payload,
+        expected_stack_pos: expectedStackPos,
+      });
+      expectedStackPos = result.delivery?.undoStackPos ?? expectedStackPos + 1;
       await offlineStore.markSynced(entry.id);
       syncedCount++;
       setSyncStatus('pending', matchPending.length - syncedCount);

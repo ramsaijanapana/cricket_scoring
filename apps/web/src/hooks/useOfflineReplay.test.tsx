@@ -11,6 +11,7 @@ import { api } from '../lib/api';
 vi.mock('../lib/api', () => ({
   api: {
     recordDelivery: vi.fn().mockResolvedValue({}),
+    getDeliveries: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -25,6 +26,7 @@ describe('replayPendingDeliveries', () => {
   beforeEach(() => {
     globalThis.indexedDB = new IDBFactory();
     vi.mocked(api.recordDelivery).mockClear().mockResolvedValue({});
+    vi.mocked(api.getDeliveries).mockClear().mockResolvedValue([]);
     useScoringStore.setState({ syncStatus: 'synced', pendingCount: 0 });
   });
 
@@ -64,6 +66,7 @@ describe('useOfflineReplay', () => {
   beforeEach(() => {
     globalThis.indexedDB = new IDBFactory();
     vi.mocked(api.recordDelivery).mockClear().mockResolvedValue({});
+    vi.mocked(api.getDeliveries).mockClear().mockResolvedValue([]);
     useScoringStore.setState({ syncStatus: 'synced', pendingCount: 0 });
   });
 
@@ -73,7 +76,7 @@ describe('useOfflineReplay', () => {
     renderHook(() => useOfflineReplay('match-1'), { wrapper: createWrapper() });
 
     await waitFor(() => {
-      expect(api.recordDelivery).toHaveBeenCalledWith('match-1', { runs: 1 });
+      expect(api.recordDelivery).toHaveBeenCalledWith('match-1', { runs: 1, expected_stack_pos: 0 });
     });
   });
 });
