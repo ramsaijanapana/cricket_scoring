@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   resolveStrikerRotation,
   checkInningsCompletion,
+  deliveryInputFromCorrection,
   scoringEngine,
 } from './scoring-engine';
 
@@ -680,6 +681,52 @@ describe('ScoringEngine — Bonus Points Calculation', () => {
 
   it('below thresholds: 0 bonus', () => {
     expect(scoringEngine.calculateBonusPoints(199, 2, 'first_class')).toEqual({ battingBonus: 0, bowlingBonus: 0 });
+  });
+});
+
+describe('deliveryInputFromCorrection', () => {
+  const original = {
+    matchId: 'match-1',
+    bowlerId: 'bowler-1',
+    strikerId: 'striker-1',
+    nonStrikerId: 'non-striker-1',
+    runsBatsman: 4,
+    runsExtras: 0,
+    extraType: null,
+    isWicket: false,
+    wicketType: null,
+    dismissedId: null,
+    fielderIds: [],
+    isRetiredHurt: false,
+    isDeadBall: false,
+    shotType: null,
+    landingX: null,
+    landingY: null,
+    wagonX: null,
+    wagonY: null,
+    paceKmh: null,
+    swingType: null,
+  } as any;
+
+  it('keeps the original ball on its own innings and applies a runs correction', () => {
+    const input = deliveryInputFromCorrection(original, 2, { runs_batsman: 6 });
+    expect(input.inningsNum).toBe(2);
+    expect(input.runsBatsman).toBe(6);
+    expect(input.strikerId).toBe('striker-1');
+    expect(input.matchId).toBe('match-1');
+  });
+
+  it('accepts Delivery camelCase fields from the web client', () => {
+    const input = deliveryInputFromCorrection(original, 1, { runsBatsman: 1, extraType: 'noball', runsExtras: 1 });
+    expect(input.runsBatsman).toBe(1);
+    expect(input.extraType).toBe('noball');
+    expect(input.runsExtras).toBe(1);
+  });
+
+  it('ignores identity fields that would move the ball to another match', () => {
+    const input = deliveryInputFromCorrection(original, 1, { matchId: 'other-match', inningsNum: 4, overNum: 9 });
+    expect(input.matchId).toBe('match-1');
+    expect(input.inningsNum).toBe(1);
   });
 });
 

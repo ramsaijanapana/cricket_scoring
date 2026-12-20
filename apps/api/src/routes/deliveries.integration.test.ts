@@ -29,6 +29,7 @@ vi.mock('../services/scoring-orchestrator', () => ({
   orchestrateDeliveryUndone: vi.fn(),
 }));
 
+import { db } from '../db/index';
 import { scoringEngine } from '../engine/scoring-engine';
 import { orchestrateDeliveryRecorded } from '../services/scoring-orchestrator';
 import { deliveryRoutes } from './deliveries';
@@ -128,5 +129,111 @@ describe('POST /api/v1/matches/:id/deliveries', () => {
     expect(body.error.details.non_striker_id).toBeDefined();
     expect(scoringEngine.recordDelivery).not.toHaveBeenCalled();
     expect(orchestrateDeliveryRecorded).not.toHaveBeenCalled();
+  });
+});
+
+describe('PATCH /api/v1/matches/:id/deliveries/:ballId', () => {
+  let app: ReturnType<typeof Fastify>;
+  const originalAllowDevAuth = env.ALLOW_DEV_AUTH;
+  const BALL_ID = '55555555-5555-4555-8555-555555555555';
+  const PATCH_URL = `/api/v1/matches/${MATCH_ID}/deliveries/${BALL_ID}`;
+
+  beforeAll(async () => {
+    env.ALLOW_DEV_AUTH = false;
+    app = Fastify();
+    await app.register(fastifyJwt, { secret: 'test-secret' });
+
+    app.addHook('onRequest', async (request: { headers: { authorization?: string }; jwtVerify: () => Promise<unknown>; user?: unknown }) => {
+      const authHeader = request.headers.authorization;
+      if (authHeader?.startsWith('Bearer ')) {
+        try {
+          const decoded = await request.jwtVerify();
+          (request as any).user = decoded;
+        } catch {
+          // leave user unset — route preHandler will reject
+        }
+      }
+    });
+
+    await app.register(deliveryRoutes, { prefix: '/api/v1/matches' });
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    env.ALLOW_DEV_AUTH = originalAllowDevAuth;
+    await app.close();
+  });
+
+  function signToken(roles: string[]) {
+    return app.jwt.sign({ sub: 'user-123', roles });
+  }
+
+  it('returns 404 when the ball belongs to another match', async () => {
+    vi.mocked(db.query.delivery.findFirst).mockResolvedValueOnce({
+      id: BALL_ID,
+      matchId: '99999999-9999-4999-8999-999999999999',
+    } as any);
+
+    const token = signToken(['scorer']);
+    const res = await app.inject({
+      method: 'PATCH',
+      url: PATCH_URL,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { runs_batsman: 0 },
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(scoringEngine.correctDelivery).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when the engine rejects a correction of an earlier ball', async () => {
+    vi.mocked(db.query.delivery.findFirst).mockResolvedValueOnce({
+      id: BALL_ID,
+      matchId: MATCH_ID,
+    } as any);
+    vi.mocked(scoringEngine.correctDelivery).mockRejectedValueOnce(
+      new Error('VALIDATION_ERROR: Only the latest ball can be corrected. Undo back to that ball first.'),
+    );
+
+    const token = signToken(['scorer']);
+    const res = await app.inject({
+      method: 'PATCH',
+      url: PATCH_URL,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { runs_batsman: 1 },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).error.message).toContain('latest ball');
+  });
+
+  it('corrects a ball that belongs to the match in the URL', async () => {
+    vi.mocked(db.query.delivery.findFirst).mockResolvedValueOnce({
+      id: BALL_ID,
+      matchId: MATCH_ID,
+    } as any);
+    vi.mocked(scoringEngine.correctDelivery).mockResolvedValueOnce({
+      success: true,
+      newDeliveryId: '66666666-6666-4666-8666-666666666666',
+    });
+
+    const token = signToken(['scorer']);
+    const res = await app.inject({
+      method: 'PATCH',
+      url: PATCH_URL,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { runs_batsman: 2 },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({
+      success: true,
+      newDeliveryId: '66666666-6666-4666-8666-666666666666',
+    });
+    expect(scoringEngine.correctDelivery).toHaveBeenCalledWith(
+      BALL_ID,
+      { runs_batsman: 2 },
+      MATCH_ID,
+    );
   });
 });

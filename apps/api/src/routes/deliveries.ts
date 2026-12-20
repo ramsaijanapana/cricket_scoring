@@ -179,13 +179,34 @@ export const deliveryRoutes: FastifyPluginAsync = async (app) => {
     Params: { id: string; ballId: string };
     Body: Partial<DeliveryInput>;
   }>('/:id/deliveries/:ballId', { preHandler: [requireAuth, requireRole('scorer', 'admin')] }, async (req, reply) => {
-    const result = await scoringEngine.correctDelivery(req.params.ballId, req.body);
-
-    if (!result.success) {
+    const ball = await db.query.delivery.findFirst({
+      where: eq(delivery.id, req.params.ballId),
+    });
+    if (!ball || ball.matchId !== req.params.id) {
       return reply.status(404).send({ error: 'Delivery not found' });
     }
 
-    return { success: true, newDeliveryId: result.newDeliveryId };
+    try {
+      const result = await scoringEngine.correctDelivery(
+        req.params.ballId,
+        (req.body ?? {}) as Record<string, unknown>,
+        req.params.id,
+      );
+
+      if (!result.success) {
+        return reply.status(404).send({ error: 'Delivery not found' });
+      }
+
+      return { success: true, newDeliveryId: result.newDeliveryId };
+    } catch (err: any) {
+      if (err.message?.startsWith('VALIDATION_ERROR:')) {
+        return reply.status(400).send({
+          error: { code: 'VALIDATION_ERROR', message: err.message.replace('VALIDATION_ERROR: ', '') },
+          status: 400,
+        });
+      }
+      throw err;
+    }
   });
 
   // Batch undo — disabled until scoring engine supports it

@@ -92,6 +92,80 @@ export function resolveStrikerRotation(
   return { newStrikerId: newStriker, newNonStrikerId: newNonStriker };
 }
 
+const CORRECTION_KEYS = [
+  'bowlerId', 'strikerId', 'nonStrikerId', 'runsBatsman', 'runsExtras', 'extraType',
+  'isWicket', 'wicketType', 'dismissedId', 'fielderIds', 'isRetiredHurt', 'isDeadBall',
+  'shotType', 'landingX', 'landingY', 'wagonX', 'wagonY', 'paceKmh', 'swingType',
+] as const;
+
+const CORRECTION_ALIASES: Record<string, typeof CORRECTION_KEYS[number]> = {
+  bowler_id: 'bowlerId',
+  striker_id: 'strikerId',
+  non_striker_id: 'nonStrikerId',
+  runs_batsman: 'runsBatsman',
+  runs_extras: 'runsExtras',
+  extra_type: 'extraType',
+  is_wicket: 'isWicket',
+  wicket_type: 'wicketType',
+  dismissed_player_id: 'dismissedId',
+  dismissed_id: 'dismissedId',
+  fielder_id: 'fielderIds',
+  fielder_ids: 'fielderIds',
+  is_retired_hurt: 'isRetiredHurt',
+  is_dead_ball: 'isDeadBall',
+  shot_type: 'shotType',
+  landing_x: 'landingX',
+  landing_y: 'landingY',
+  wagon_x: 'wagonX',
+  wagon_y: 'wagonY',
+  pace_kmh: 'paceKmh',
+  swing_type: 'swingType',
+};
+
+/** Build the replacement ball for a correction, accepting API snake_case or Delivery camelCase. */
+export function deliveryInputFromCorrection(
+  original: typeof delivery.$inferSelect,
+  inningsNum: number,
+  correction: Record<string, unknown>,
+): DeliveryInput {
+  const input: DeliveryInput = {
+    matchId: original.matchId,
+    inningsNum: inningsNum as DeliveryInput['inningsNum'],
+    bowlerId: original.bowlerId,
+    strikerId: original.strikerId,
+    nonStrikerId: original.nonStrikerId,
+    runsBatsman: original.runsBatsman,
+    runsExtras: original.runsExtras,
+    extraType: (original.extraType as DeliveryInput['extraType']) ?? null,
+    isWicket: original.isWicket,
+    wicketType: (original.wicketType as DeliveryInput['wicketType']) ?? null,
+    dismissedId: original.dismissedId,
+    fielderIds: original.fielderIds ?? [],
+    isRetiredHurt: original.isRetiredHurt,
+    isDeadBall: original.isDeadBall,
+    shotType: original.shotType,
+    landingX: original.landingX != null ? Number(original.landingX) : null,
+    landingY: original.landingY != null ? Number(original.landingY) : null,
+    wagonX: original.wagonX != null ? Number(original.wagonX) : null,
+    wagonY: original.wagonY != null ? Number(original.wagonY) : null,
+    paceKmh: original.paceKmh != null ? Number(original.paceKmh) : null,
+    swingType: original.swingType,
+  };
+
+  for (const [rawKey, value] of Object.entries(correction ?? {})) {
+    if (value === undefined) continue;
+    const key = (CORRECTION_ALIASES[rawKey] ?? rawKey) as typeof CORRECTION_KEYS[number];
+    if (!(CORRECTION_KEYS as readonly string[]).includes(key)) continue;
+    if (key === 'fielderIds') {
+      input.fielderIds = Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : typeof value === 'string' ? [value] : [];
+      continue;
+    }
+    (input as unknown as Record<string, unknown>)[key] = value;
+  }
+
+  return input;
+}
+
 export function checkInningsCompletion(
   wickets: number, completedOverNumber: number | null,
   maxOvers: number | null, runs: number, target: number | null,
@@ -120,16 +194,27 @@ export class ScoringEngine {
    * Record an immutable delivery event.
    * Wrapped in a SERIALIZABLE transaction — all reads and writes are atomic.
    */
-  async recordDelivery(input: DeliveryInput, clientId?: string): Promise<ScoringResult> {
-    return db.transaction(async (tx) => {
+  async recordDelivery(input: DeliveryInput, clientId?: string, existingTx?: TxOrDb): Promise<ScoringResult> {
+    const run = async (tx: TxOrDb) => {
       const context = await this.getContext(input.matchId, input.inningsNum, tx);
 
       // Dead ball: record for audit trail but don't count anything
       if (input.isDeadBall) {
         const nextUndoStackPos = context.undoStackPos + 1;
-        const activeOver = context.currentOver;
+        let activeOver = context.currentOver;
         if (!activeOver) {
-          throw new Error('VALIDATION_ERROR: No active over for dead ball recording');
+          const [created] = await tx.insert(over).values({
+            inningsId: context.inningsId,
+            overNumber: 0,
+            bowlerId: input.bowlerId,
+          }).returning();
+          activeOver = {
+            id: created.id,
+            overNumber: 0,
+            legalBalls: 0,
+            totalBalls: 0,
+            bowlerId: input.bowlerId,
+          };
         }
 
         const [deadBallDelivery] = await tx.insert(delivery).values({
@@ -489,7 +574,8 @@ export class ScoringEngine {
         scorecardSnapshot,
         dlsParScore,
       };
-    });
+    };
+    return existingTx ? run(existingTx) : db.transaction(run);
   }
 
   /**
@@ -497,8 +583,8 @@ export class ScoringEngine {
    * Per context.md: marks the delivery as overridden (immutable — does NOT delete).
    * Wrapped in a transaction for atomicity.
    */
-  async undoLastBall(matchId: string, inningsId: string): Promise<{ success: boolean; overriddenId?: string }> {
-    return db.transaction(async (tx) => {
+  async undoLastBall(matchId: string, inningsId: string, existingTx?: TxOrDb): Promise<{ success: boolean; overriddenId?: string }> {
+    const run = async (tx: TxOrDb) => {
       const lastDelivery = await tx.query.delivery.findFirst({
         where: and(
           eq(delivery.inningsId, inningsId),
@@ -771,7 +857,8 @@ export class ScoringEngine {
       }
 
       return { success: true, overriddenId: lastDelivery.id };
-    });
+    };
+    return existingTx ? run(existingTx) : db.transaction(run);
   }
 
   /**
@@ -780,44 +867,58 @@ export class ScoringEngine {
    */
   async correctDelivery(
     originalDeliveryId: string,
-    correction: Partial<DeliveryInput>,
-  ): Promise<{ success: boolean; newDeliveryId?: string }> {
+    correction: Record<string, unknown>,
+    expectedMatchId?: string,
+  ): Promise<{ success: boolean; newDeliveryId?: string; result?: ScoringResult }> {
     return db.transaction(async (tx) => {
       const original = await tx.query.delivery.findFirst({
         where: eq(delivery.id, originalDeliveryId),
       });
-      if (!original) return { success: false };
+      if (!original || original.isOverridden) return { success: false };
+      if (expectedMatchId && original.matchId !== expectedMatchId) return { success: false };
 
-      // Mark original as overridden
+      const latest = await tx.query.delivery.findFirst({
+        where: and(
+          eq(delivery.inningsId, original.inningsId),
+          eq(delivery.isOverridden, false),
+        ),
+        orderBy: [desc(delivery.undoStackPos)],
+      });
+      if (!latest || latest.id !== original.id) {
+        throw new Error('VALIDATION_ERROR: Only the latest ball can be corrected. Undo back to that ball first.');
+      }
+
+      const inningsRow = await tx.query.innings.findFirst({
+        where: eq(innings.id, original.inningsId),
+      });
+      if (!inningsRow) throw new Error('Innings not found');
+
+      const correctedInput = deliveryInputFromCorrection(
+        original,
+        inningsRow.inningsNumber,
+        correction,
+      );
+
+      // Reverse the original ball, then record the replacement in the same
+      // transaction so innings totals, scorecards, and the undo stack stay aligned.
+      const undone = await this.undoLastBall(original.matchId, original.inningsId, tx);
+      if (!undone.success) return { success: false };
+
+      const result = await this.recordDelivery(correctedInput, undefined, tx);
       await tx.update(delivery).set({
-        isOverridden: true,
-      }).where(eq(delivery.id, originalDeliveryId));
-
-      // Create corrected record pointing back to original
-      const context = await this.getContext(original.matchId, original.overNum, tx); // simplified
-      const nextUndoStackPos = context.undoStackPos + 1;
-
-      const [corrected] = await tx.insert(delivery).values({
-        ...original,
-        id: undefined as any, // generate new ID
-        ...correction,
         overrideOfId: originalDeliveryId,
-        undoStackPos: nextUndoStackPos,
-        isOverridden: false,
-        timestamp: new Date(),
-      } as any).returning();
+      }).where(eq(delivery.id, result.delivery.id));
 
-      // Audit log: delivery corrected
       await tx.insert(auditLog).values({
         matchId: original.matchId,
         action: 'delivery_corrected',
         entityType: 'delivery',
-        entityId: corrected.id,
+        entityId: result.delivery.id,
         before: { runs: original.runsBatsman, extras: original.runsExtras, is_wicket: original.isWicket },
         after: { ...correction, overrideOfId: originalDeliveryId },
       });
 
-      return { success: true, newDeliveryId: corrected.id };
+      return { success: true, newDeliveryId: result.delivery.id, result };
     });
   }
 
